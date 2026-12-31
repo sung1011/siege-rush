@@ -1,31 +1,36 @@
-export const STAGE_DURATION = 180; // 3-minute paced campaign
+export const STAGE_DURATION = 180; // 3-minute campaign per stage
 export const MAX_WALL_HP = 1000;
 export const BASE_SALLY_CD = 18;
-export const INITIAL_SALLY_WARMUP = 8; // Let player feel slow single-arrow tension first, ready right before 0:15 wagon!
+export const INITIAL_SALLY_WARMUP = 8;
+
+// ================= 4 Playable Generals (3 Starter + 1 Unlockable Lu Bu) =================
 
 export const GENERALS = [
   {
     id: 'zhangliao',
     name: '张辽',
     title: '疾风突袭',
+    battleCry: '八百破十万！',
     tag: '抢宝之王',
     icon: '🐎',
     color: '#c83428',
     accent: '#f7c85c',
     desc: '轻骑突进沉稳迅捷、抢宝吸附范围更大，月牙戟横扫穿透敌阵并延长出军时间。',
     synergyHint: '迅捷抢宝 + 穿透破阵',
-    speed: 138, // Grounded weighty cavalry speed (no gliding!)
+    speed: 138,
     duration: 6.5,
-    lootRadius: 68,
-    cleaveRadius: 54,
-    baseDamage: 46,
+    lootRadius: 70,
+    cleaveRadius: 60,
+    baseDamage: 54,
     retinueCount: 4,
     special: 'pierce_dash',
+    unlockCost: 0,
   },
   {
     id: 'zhangfei',
     name: '张飞',
     title: '重装破阵',
+    battleCry: '当阳怒吼破敌阵！',
     tag: '救场之王',
     icon: '🦁',
     color: '#2c5a8a',
@@ -34,16 +39,18 @@ export const GENERALS = [
     synergyHint: '破门怒吼震退全场',
     speed: 112,
     duration: 7.6,
-    lootRadius: 52,
+    lootRadius: 54,
     cleaveRadius: 64,
     baseDamage: 58,
     retinueCount: 3,
     special: 'roar_knockback',
+    unlockCost: 0,
   },
   {
     id: 'zhouyu',
     name: '周瑜',
     title: '烈焰火攻',
+    battleCry: '烈焰焚天烧连营！',
     tag: '连携之王',
     icon: '🔥',
     color: '#b84c14',
@@ -52,13 +59,36 @@ export const GENERALS = [
     synergyHint: '踩油引爆火烧连营',
     speed: 124,
     duration: 6.8,
-    lootRadius: 56,
+    lootRadius: 58,
     cleaveRadius: 58,
-    baseDamage: 50,
+    baseDamage: 52,
     retinueCount: 4,
     special: 'flame_trail',
+    unlockCost: 0,
+  },
+  {
+    id: 'lvbu',
+    name: '吕布',
+    title: '无双飞将',
+    battleCry: '人中吕布，马中赤兔！',
+    tag: '无双清屏',
+    icon: '🔱',
+    color: '#8f1d45',
+    accent: '#ffcf54',
+    desc: '跨赤兔烈马挥舞方天画戟！自带高频大范围无双旋风，每次斩敌瞬间加速冲阵。',
+    synergyHint: '赤兔疾驰 + 天生无双旋风',
+    speed: 146,
+    duration: 7.0,
+    lootRadius: 64,
+    cleaveRadius: 72,
+    baseDamage: 68,
+    retinueCount: 4,
+    special: 'unmatched_whirl',
+    unlockCost: 260,
   },
 ];
+
+// ================= 4 Siege Skills + Lv.3 Branch Specializations + Lv.5 Evolutions =================
 
 export const SIEGE_SKILLS = {
   arrows: {
@@ -71,11 +101,25 @@ export const SIEGE_SKILLS = {
     maxLevel: 5,
     levelDesc: [
       '城头弓手单弹道缓慢点射（1支箭），命中附加【箭伤】印记',
-      '弹道 +1（双箭齐射），装填加快，伤害显著提升',
-      '箭矢获得穿透（可穿 2 人），对云梯兵伤害翻倍',
-      '弹道扩至 4 支扇形齐射，城头增派弓手，射速大幅提升',
-      '★ 超武进化【万箭穿心】：7 支金色破风穿透箭暴雨齐发，毁天灭地！',
+      '弹道 +1（双箭齐射），装填加快，单箭伤害显著提升',
+      '★ Lv.3 分支进化：选择【穿甲重箭】或【连珠散射】',
+      '城头增派弓手齐射，弹道与射速再次跃升',
+      '★ 超武进化【万箭穿心】：金色破风穿透箭暴雨齐发，毁天灭地！',
     ],
+    branches: {
+      pierce: {
+        id: 'pierce',
+        name: '穿甲重箭',
+        icon: '🎯',
+        desc: '【分支】箭矢穿透 +2、无视盾兵正面减伤，对云梯与高甲目标暴击！',
+      },
+      volley: {
+        id: 'volley',
+        name: '连珠散射',
+        icon: '🌧️',
+        desc: '【分支】额外增加 +2 条扇形弹道且射速大幅加快，极致清杂人海！',
+      },
+    },
   },
   logs: {
     id: 'logs',
@@ -88,10 +132,24 @@ export const SIEGE_SKILLS = {
     levelDesc: [
       '在城头架设滚木架，定时推出巨木碾压击退敌军并造成眩晕',
       '滚木加宽、击退力增强，每次同时推出 2 根滚木',
-      '碾压伤害 +45%，直接撞翻盾兵并破除其正面减伤',
+      '★ Lv.3 分支进化：选择【铁刺重木】或【连环快木】',
       '三路滚木齐发覆盖大半战线，冷却大幅缩短',
       '★ 超武进化【火雷滚木】：燃火巨木沿途爆裂引燃，强力推线！',
     ],
+    branches: {
+      spiked: {
+        id: 'spiked',
+        name: '铁刺重木',
+        icon: '⚙️',
+        desc: '【分支】碾压伤害 +65% 且直接破除盾阵护甲，眩晕时间更长！',
+      },
+      rapid: {
+        id: 'rapid',
+        name: '连环快木',
+        icon: '💨',
+        desc: '【分支】滚木冷却大幅缩短 30% 且抛飞击退力度大增，把敌军推回老家！',
+      },
+    },
   },
   oil: {
     id: 'oil',
@@ -104,10 +162,24 @@ export const SIEGE_SKILLS = {
     levelDesc: [
       '城头架起火油锅，向敌阵抛掷火油罐形成持续燃烧区（无视盾挡）',
       '火油池扩大 35%，附带明显减速，灼烧伤害提升',
-      '连续抛掷 2 个火油罐，对木质冲城车造成近双倍灼烧伤害',
-      '灼烧频率加快，火海持续时间延长至 7 秒',
+      '★ Lv.3 分支进化：选择【黏滞焦油】或【爆燃烈油】',
+      '灼烧频率加快，火海持续时间延长至 7.5 秒',
       '★ 超武进化【赤壁火海】：三连巨型火油弹，落地即引发火浪爆破！',
     ],
+    branches: {
+      tar: {
+        id: 'tar',
+        name: '黏滞焦油',
+        icon: '🕸️',
+        desc: '【分支】火油范围再扩 30%，减速高达 62%，彻底锁死敌军阵线！',
+      },
+      napalm: {
+        id: 'napalm',
+        name: '爆燃烈油',
+        icon: '💥',
+        desc: '【分支】每次双罐连抛，对冲城车/Boss 造成 2.2 倍爆燃重伤！',
+      },
+    },
   },
   catapult: {
     id: 'catapult',
@@ -120,12 +192,61 @@ export const SIEGE_SKILLS = {
     levelDesc: [
       '城墙架起投石机，锁定血量最高的目标砸下巨石并附加破甲',
       '冲击范围扩大 30%，对冲城车/战鼓车/Boss 额外造成破城重伤',
-      '巨石落地分裂出 3 块碎石弹片，横扫周围步兵',
+      '★ Lv.3 分支进化：选择【碎石散弹】或【破城巨岩】',
       '双发巨石齐射，装填速度大幅提升',
       '★ 超武进化【震天陨石】：熔岩陨石轰击战场，留下灼热陨坑持续杀伤！',
     ],
+    branches: {
+      shrapnel: {
+        id: 'shrapnel',
+        name: '碎石散弹',
+        icon: '☄️',
+        desc: '【分支】巨石落地裂成 4 枚高伤碎石弹片，横扫大片步兵！',
+      },
+      siegebreaker: {
+        id: 'siegebreaker',
+        name: '破城巨岩',
+        icon: '🔨',
+        desc: '【分支】砸击伤害 +65%，对冲城车/战鼓车/Boss 造成毁灭性重击！',
+      },
+    },
   },
 };
+
+// ================= 4 Cross-Slot Combo Synergies =================
+
+export const SYNERGIES = [
+  {
+    id: 'fire_arrows',
+    name: '火箭齐射',
+    icon: '🔥',
+    requires: ['arrows', 'oil'],
+    desc: '箭矢附魔烈焰（+25% 灼伤），射入火油池还可引发小范围爆燃！',
+  },
+  {
+    id: 'quake_logs',
+    name: '滚石震波',
+    icon: '💥',
+    requires: ['logs', 'catapult'],
+    desc: '滚木碾压附带破甲碎石震波，对冲车与盾阵伤害大幅提升！',
+  },
+  {
+    id: 'pierce_combo',
+    name: '破阵连射',
+    icon: '⚡',
+    requires: ['arrows', 'logs'],
+    desc: '箭矢穿透 +1，命中被滚木撞晕的敌军必定触发 1.6 倍暴击！',
+  },
+  {
+    id: 'scorched_earth',
+    name: '焦土轰炸',
+    icon: '🌋',
+    requires: ['oil', 'catapult'],
+    desc: '投石车每次砸地自动泼洒一片燃烧火油池，连环点燃战场！',
+  },
+];
+
+// ================= Sally Upgrades =================
 
 export const SALLY_UPGRADES = [
   {
@@ -170,15 +291,57 @@ export const SALLY_UPGRADES = [
   },
 ];
 
-// Calibrated XP & HP for earned progression and genuine tension-relief flow
+// ================= Meta Progression Upgrades (Persisted via localStorage) =================
+
+export const META_UPGRADES = [
+  {
+    id: 'wall_fortify',
+    name: '城防加固',
+    icon: '🧱',
+    maxLevel: 5,
+    costs: [40, 80, 140, 220, 340],
+    effectDesc: (lv) => `城墙最大耐久 +${lv * 140}`,
+    nextDesc: (lv) => `每级城墙耐久 +140（当前 +${lv * 140}）`,
+  },
+  {
+    id: 'siege_craft',
+    name: '器械精研',
+    icon: '🏹',
+    maxLevel: 5,
+    costs: [50, 95, 160, 250, 380],
+    effectDesc: (lv) => `城楼器械伤害 +${lv * 9}%`,
+    nextDesc: (lv) => `每级全部城防器械伤害 +9%（当前 +${lv * 9}%）`,
+  },
+  {
+    id: 'elite_camp',
+    name: '虎卫兵营',
+    icon: '⚔️',
+    maxLevel: 5,
+    costs: [55, 105, 180, 280, 420],
+    effectDesc: (lv) => `出军攻击 +${lv * 11}%${lv >= 3 ? ` · 初始亲卫 +${lv >= 5 ? 2 : 1}` : ''}`,
+    nextDesc: (lv) => `每级大将/亲卫攻击 +11%，Lv.3/5 额外加初始亲卫`,
+  },
+  {
+    id: 'war_drums',
+    name: '急令军鼓',
+    icon: '🥁',
+    maxLevel: 4,
+    costs: [60, 120, 210, 340],
+    effectDesc: (lv) => `出军冷却 -${lv * 1.2}秒`,
+    nextDesc: (lv) => `每级缩短出军基础冷却 1.2 秒（当前 -${(lv * 1.2).toFixed(1)}s）`,
+  },
+];
+
+// ================= Enemy Archetypes =================
+
 export const ENEMY_TYPES = {
   footman: {
     id: 'footman',
     name: '轻步兵',
-    hp: 40,
-    speed: 31,
+    hp: 46,
+    speed: 44,
     radius: 10,
-    wallDps: 10,
+    wallDps: 14,
     xp: 6,
     color: '#435e7a',
     helmet: '#8ea8c2',
@@ -187,24 +350,25 @@ export const ENEMY_TYPES = {
   climber: {
     id: 'climber',
     name: '云梯兵',
-    hp: 34,
-    speed: 45,
+    hp: 38,
+    speed: 62,
     radius: 10,
-    wallDps: 16,
+    wallDps: 24,
     xp: 8,
     color: '#5c4b75',
     helmet: '#bfa3e6',
     shielded: false,
     weakToArrows: true,
+    isClimber: true,
   },
   shield: {
     id: 'shield',
     name: '重甲盾兵',
-    hp: 120,
-    speed: 21,
+    hp: 155,
+    speed: 32,
     radius: 13,
-    wallDps: 14,
-    xp: 13,
+    wallDps: 18,
+    xp: 12,
     color: '#344154',
     helmet: '#ced8e3',
     shielded: true,
@@ -212,11 +376,11 @@ export const ENEMY_TYPES = {
   supply: {
     id: 'supply',
     name: '辎重粮车',
-    hp: 92,
-    speed: 34,
+    hp: 96,
+    speed: 35,
     radius: 17,
     wallDps: 0,
-    xp: 20,
+    xp: 18,
     color: '#b47822',
     helmet: '#ffe27c',
     isSupply: true,
@@ -225,25 +389,27 @@ export const ENEMY_TYPES = {
   drum: {
     id: 'drum',
     name: '战鼓车',
-    hp: 185,
-    speed: 25,
+    hp: 240,
+    speed: 32,
     radius: 18,
     wallDps: 0,
-    xp: 26,
+    xp: 24,
     color: '#8f2424',
     helmet: '#ff966b',
     isDrum: true,
-    stopYRatio: 0.24,
+    stopYRatio: 0.25,
     alwaysDropChest: true,
   },
   ram: {
     id: 'ram',
     name: '冲城车',
-    hp: 380,
-    speed: 16,
+    hp: 780,
+    speed: 28,
     radius: 22,
-    wallDps: 42,
-    xp: 45,
+    wallDps: 0,
+    ramSlamDmg: 115,
+    ramSlamCd: 2.0,
+    xp: 40,
     color: '#6b4226',
     helmet: '#d49b54',
     isWoodSiege: true,
@@ -252,10 +418,12 @@ export const ENEMY_TYPES = {
   boss: {
     id: 'boss',
     name: '敌军主将·重装战车',
-    hp: 3100,
-    speed: 13,
+    hp: 9200,
+    speed: 24,
     radius: 34,
-    wallDps: 62,
+    wallDps: 0,
+    ramSlamDmg: 150,
+    ramSlamCd: 1.75,
     xp: 160,
     color: '#4e1414',
     helmet: '#ffd25a',
@@ -264,82 +432,246 @@ export const ENEMY_TYPES = {
   },
 };
 
-// Carefully paced 3-minute Tension -> Break -> Flow -> Crisis -> Climax wave script
-export const STAGE_TIMELINE = [
+// ================= 3 Distinct Campaign Stages =================
+
+export const STAGES = [
   {
-    time: 2,
-    phase: '第1波',
-    alert: '敌军先遣步兵逼近！单箭守城，静待整军出击（点敌可集火）',
-    urgent: false,
-    spawn: [{ type: 'footman', count: 3 }],
-  },
-  {
-    time: 15,
-    phase: '第1波',
-    alert: '★ 敌军辎重粮车经过中场！点击【出军】派大将斩车夺宝！',
-    urgent: true,
-    spawn: [{ type: 'supply', count: 1 }, { type: 'footman', count: 3 }],
-  },
-  {
-    time: 36,
-    phase: '第2波',
-    alert: '⚠ 敌军【重甲盾阵】压境！单箭吃力，选火油或滚木破盾！',
-    urgent: false,
-    spawn: [
-      { type: 'shield', count: 4 },
-      { type: 'footman', count: 6 },
+    id: 'stage_1',
+    index: 1,
+    name: '第一战 · 初守孤城',
+    shortName: '初守孤城',
+    subtitle: '均衡敌阵 · 熟悉单箭压迫与出军夺宝节奏',
+    intel: '轻步兵 · 重甲盾阵 · 云梯兵 · 冲城车 · 辎重粮车',
+    meritMult: 1.0,
+    hpMult: 1.05,
+    theme: 'loess', // Sunlit sandstone valley
+    spawnProfile: { shieldRate: 0.26, climberRate: 0.18 },
+    timeline: [
+      {
+        time: 2,
+        phase: '第1波',
+        alert: '敌军先遣步兵自北营出击！单箭守城，点敌可集火',
+        urgent: false,
+        spawn: [{ type: 'footman', count: 3 }],
+      },
+      {
+        time: 15,
+        phase: '第1波',
+        alert: '★ 敌军辎重粮车经过中场！点【出军】斩车抢金箱！',
+        urgent: true,
+        spawn: [{ type: 'supply', count: 1 }, { type: 'footman', count: 3 }],
+      },
+      {
+        time: 36,
+        phase: '第2波',
+        alert: '⚠ 敌军【重甲盾阵】压境！单箭吃力，选火油或滚木破盾！',
+        urgent: false,
+        spawn: [{ type: 'shield', count: 4 }, { type: 'footman', count: 6 }],
+      },
+      {
+        time: 62,
+        phase: '第2波',
+        alert: '★ 云梯奇兵伴随粮车来袭！出军期间点地可指挥大将转火！',
+        urgent: true,
+        spawn: [{ type: 'supply', count: 1 }, { type: 'climber', count: 6 }],
+      },
+      {
+        time: 84,
+        phase: '第3波',
+        alert: '⚠ 第一波攻城高压！冲城车 + 后排战鼓车现身！',
+        urgent: true,
+        spawn: [
+          { type: 'ram', count: 1 },
+          { type: 'drum', count: 1 },
+          { type: 'shield', count: 4 },
+          { type: 'climber', count: 5 },
+        ],
+      },
+      {
+        time: 112,
+        phase: '第4波',
+        alert: '★ 双粮车辎重队穿越战线！火力全开 + 出军大收割！',
+        urgent: true,
+        spawn: [{ type: 'supply', count: 2 }, { type: 'footman', count: 11 }],
+      },
+      {
+        time: 132,
+        phase: '第4波',
+        alert: '⚠ 双路冲城车逼近城门！准备出军破门反推！',
+        urgent: true,
+        spawn: [
+          { type: 'ram', count: 2 },
+          { type: 'drum', count: 1 },
+          { type: 'shield', count: 6 },
+          { type: 'climber', count: 7 },
+        ],
+      },
+      {
+        time: 155,
+        phase: '终局',
+        alert: '🔥 敌军主将乘【重装战车】亲征！死守孤城迎决战！',
+        urgent: true,
+        spawn: [
+          { type: 'boss', count: 1 },
+          { type: 'shield', count: 6 },
+          { type: 'footman', count: 10 },
+        ],
+      },
     ],
   },
   {
-    time: 62,
-    phase: '第2波',
-    alert: '★ 云梯奇兵伴随粮车来袭！趁机出军斩将夺箱！',
-    urgent: true,
-    spawn: [{ type: 'supply', count: 1 }, { type: 'climber', count: 6 }],
-  },
-  {
-    time: 82,
-    phase: '第3波',
-    alert: '⚠ 第一波攻城高压！重型冲城车 + 后排战鼓车现身！',
-    urgent: true,
-    spawn: [
-      { type: 'ram', count: 1 },
-      { type: 'drum', count: 1 },
-      { type: 'shield', count: 4 },
-      { type: 'climber', count: 6 },
+    id: 'stage_2',
+    index: 2,
+    name: '第二战 · 铁盾围城',
+    shortName: '铁盾围城',
+    subtitle: '重甲盾阵 × 战鼓海 · 考验火油/破甲/滚木组合羁绊',
+    intel: '大量重甲盾兵 · 双战鼓回血 · 冲城车 · 奖励战功 ×1.4',
+    meritMult: 1.4,
+    hpMult: 1.55,
+    theme: 'slate', // Rocky mountain pass
+    spawnProfile: { shieldRate: 0.44, climberRate: 0.14 },
+    timeline: [
+      {
+        time: 2,
+        phase: '第1波',
+        alert: '铁盾前锋逼近关隘！优先构筑【火油】或【穿甲重箭】',
+        urgent: false,
+        spawn: [{ type: 'footman', count: 3 }, { type: 'shield', count: 2 }],
+      },
+      {
+        time: 15,
+        phase: '第1波',
+        alert: '★ 敌军粮车驶过山道！速派大将出城截杀夺箱！',
+        urgent: true,
+        spawn: [{ type: 'supply', count: 1 }, { type: 'shield', count: 2 }],
+      },
+      {
+        time: 38,
+        phase: '第2波',
+        alert: '⚠ 重甲盾墙合围 + 后排战鼓车助威！',
+        urgent: true,
+        spawn: [{ type: 'shield', count: 6 }, { type: 'drum', count: 1 }, { type: 'footman', count: 5 }],
+      },
+      {
+        time: 65,
+        phase: '第2波',
+        alert: '★ 双粮车护送队出没！出军点地直扑粮车！',
+        urgent: true,
+        spawn: [{ type: 'supply', count: 2 }, { type: 'shield', count: 5 }],
+      },
+      {
+        time: 88,
+        phase: '第3波',
+        alert: '⚠ 双战鼓车 + 冲城车压阵！大将奔袭后排斩鼓！',
+        urgent: true,
+        spawn: [
+          { type: 'ram', count: 1 },
+          { type: 'drum', count: 2 },
+          { type: 'shield', count: 7 },
+        ],
+      },
+      {
+        time: 122,
+        phase: '第4波',
+        alert: '⚠ 铁甲狂潮 + 双冲城车总攻！激活羁绊全力反扑！',
+        urgent: true,
+        spawn: [
+          { type: 'ram', count: 2 },
+          { type: 'shield', count: 9 },
+          { type: 'supply', count: 1 },
+        ],
+      },
+      {
+        time: 155,
+        phase: '终局',
+        alert: '🔥 铁盾主帅亲率重装战车碾压而来！',
+        urgent: true,
+        spawn: [
+          { type: 'boss', count: 1 },
+          { type: 'drum', count: 1 },
+          { type: 'shield', count: 9 },
+        ],
+      },
     ],
   },
   {
-    time: 112,
-    phase: '第4波',
-    alert: '★ 双粮车辎重队穿越战线！火力全开 + 出军大收割！',
-    urgent: true,
-    spawn: [
-      { type: 'supply', count: 2 },
-      { type: 'footman', count: 12 },
-    ],
-  },
-  {
-    time: 130,
-    phase: '第4波',
-    alert: '⚠ 双路冲城车逼近城门！准备出军破门反推！',
-    urgent: true,
-    spawn: [
-      { type: 'ram', count: 2 },
-      { type: 'drum', count: 1 },
-      { type: 'shield', count: 7 },
-      { type: 'climber', count: 8 },
-    ],
-  },
-  {
-    time: 155,
-    phase: '终局',
-    alert: '🔥 敌军主将乘【重装战车】亲征！死守孤城迎决战！',
-    urgent: true,
-    spawn: [
-      { type: 'boss', count: 1 },
-      { type: 'shield', count: 7 },
-      { type: 'footman', count: 12 },
+    id: 'stage_3',
+    index: 3,
+    name: '第三战 · 百车破关',
+    shortName: '百车破关',
+    subtitle: '高频攻城器械 × 高爆抢宝 · 爽感拉满的终极焦土之战',
+    intel: '冲城车群 · 云梯突袭 · 高频双粮车 · 奖励战功 ×1.8',
+    meritMult: 1.8,
+    hpMult: 2.15,
+    theme: 'ember', // Scorched crimson dusk pass
+    spawnProfile: { shieldRate: 0.3, climberRate: 0.28 },
+    timeline: [
+      {
+        time: 2,
+        phase: '第1波',
+        alert: '百车压境！敌军云梯奇兵率先冲锋，点敌集火！',
+        urgent: false,
+        spawn: [{ type: 'climber', count: 3 }, { type: 'footman', count: 3 }],
+      },
+      {
+        time: 14,
+        phase: '第1波',
+        alert: '★ 双辆先遣粮车齐出！出军一次连抢双金箱！',
+        urgent: true,
+        spawn: [{ type: 'supply', count: 2 }, { type: 'footman', count: 4 }],
+      },
+      {
+        time: 38,
+        phase: '第2波',
+        alert: '⚠ 首台重型冲城车提前进场！优先架设投石或火油！',
+        urgent: true,
+        spawn: [{ type: 'ram', count: 1 }, { type: 'climber', count: 6 }, { type: 'shield', count: 3 }],
+      },
+      {
+        time: 68,
+        phase: '第3波',
+        alert: '⚠ 双路冲城车 + 战鼓车合击！',
+        urgent: true,
+        spawn: [
+          { type: 'ram', count: 2 },
+          { type: 'drum', count: 1 },
+          { type: 'supply', count: 1 },
+          { type: 'climber', count: 6 },
+        ],
+      },
+      {
+        time: 105,
+        phase: '第4波',
+        alert: '★ 满载宝物的重装辎重车队！出军狂飙进化超武！',
+        urgent: true,
+        spawn: [
+          { type: 'supply', count: 2 },
+          { type: 'ram', count: 2 },
+          { type: 'shield', count: 6 },
+        ],
+      },
+      {
+        time: 132,
+        phase: '第4波',
+        alert: '⚠ 三路冲城车 + 云梯海总攻！守住城门！',
+        urgent: true,
+        spawn: [
+          { type: 'ram', count: 3 },
+          { type: 'drum', count: 2 },
+          { type: 'climber', count: 10 },
+        ],
+      },
+      {
+        time: 155,
+        phase: '终局',
+        alert: '🔥 百车大都督亲征！全军死战，一举破关！',
+        urgent: true,
+        spawn: [
+          { type: 'boss', count: 1 },
+          { type: 'ram', count: 2 },
+          { type: 'shield', count: 6 },
+        ],
+      },
     ],
   },
 ];

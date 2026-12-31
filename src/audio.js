@@ -1,10 +1,13 @@
-// Zero-dependency procedural Web Audio SFX engine for tactile siege feedback
+// Zero-dependency procedural Web Audio SFX + Adaptive War-Drum BGM Engine
 
 class SoundEngine {
   constructor() {
     this.ctx = null;
     this.muted = false;
     this.lastPlayed = {};
+    this.bgmTimer = null;
+    this.bgmTension = 'ambient'; // 'ambient' | 'crisis' | 'sally'
+    this.bgmStep = 0;
   }
 
   unlock() {
@@ -33,7 +36,7 @@ class SoundEngine {
   }
 
   playTone(freqStart, freqEnd, duration, type = 'triangle', gainVal = 0.08, delay = 0) {
-    if (!this.ctx) return;
+    if (!this.ctx || this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -52,7 +55,7 @@ class SoundEngine {
   }
 
   playNoise(duration, filterFreq = 1200, gainVal = 0.09, delay = 0) {
-    if (!this.ctx) return;
+    if (!this.ctx || this.muted || this.ctx.state !== 'running') return;
     const sampleRate = this.ctx.sampleRate;
     const bufferSize = Math.floor(sampleRate * duration);
     const buffer = this.ctx.createBuffer(1, bufferSize, sampleRate);
@@ -79,6 +82,53 @@ class SoundEngine {
     noise.start(now);
     noise.stop(now + duration + 0.02);
   }
+
+  // ================= Adaptive War-Drum BGM =================
+
+  setTension(tension) {
+    this.bgmTension = tension || 'ambient';
+  }
+
+  startBgm() {
+    if (this.bgmTimer) return;
+    this.bgmStep = 0;
+    const tick = () => {
+      if (!this.muted && this.ctx && this.ctx.state === 'running') {
+        const s = this.bgmStep % 8;
+        if (this.bgmTension === 'sally') {
+          // Driving triumphant cavalry war-drum cadence
+          if (s % 2 === 0) this.playTone(96, 46, 0.16, 'sine', 0.055);
+          if (s === 3 || s === 7) this.playTone(138, 72, 0.1, 'triangle', 0.032);
+          if (s === 0) this.playTone(220, 220, 0.28, 'triangle', 0.022);
+          if (s === 4) this.playTone(293.6, 293.6, 0.26, 'triangle', 0.022);
+        } else if (this.bgmTension === 'crisis') {
+          // Urgent heartbeat war drums
+          if (s === 0 || s === 2 || s === 4 || s === 6) {
+            this.playTone(86, 40, 0.19, 'sine', 0.048);
+          }
+          if (s === 5) this.playNoise(0.05, 520, 0.022);
+        } else {
+          // Calm atmospheric siege watch drums (low, subtle, non-fatiguing)
+          if (s === 0 || s === 4) this.playTone(76, 38, 0.26, 'sine', 0.032);
+          if (s === 6) this.playTone(110, 66, 0.12, 'triangle', 0.016);
+        }
+        this.bgmStep++;
+      }
+      const interval =
+        this.bgmTension === 'sally' ? 210 : this.bgmTension === 'crisis' ? 290 : 440;
+      this.bgmTimer = setTimeout(tick, interval);
+    };
+    this.bgmTimer = setTimeout(tick, 350);
+  }
+
+  stopBgm() {
+    if (this.bgmTimer) {
+      clearTimeout(this.bgmTimer);
+      this.bgmTimer = null;
+    }
+  }
+
+  // ================= Combat SFX =================
 
   arrow() {
     if (!this.canPlay('arrow', 70)) return;
@@ -111,7 +161,6 @@ class SoundEngine {
 
   sallyCharge() {
     if (!this.canPlay('sally', 200)) return;
-    // War drum triple beat + rising brass horn
     this.playTone(110, 48, 0.22, 'sine', 0.18, 0);
     this.playTone(115, 50, 0.22, 'sine', 0.16, 0.11);
     this.playTone(220, 330, 0.36, 'sawtooth', 0.08, 0.06);
@@ -156,6 +205,17 @@ class SoundEngine {
   wallHit() {
     if (!this.canPlay('wall', 180)) return;
     this.playTone(95, 42, 0.14, 'square', 0.06);
+  }
+
+  ramSlam() {
+    if (!this.canPlay('ramSlam', 220)) return;
+    this.playTone(96, 30, 0.34, 'sine', 0.2);
+    this.playNoise(0.24, 210, 0.15);
+  }
+
+  rallyOrder() {
+    if (!this.canPlay('rally', 90)) return;
+    this.playTone(620, 880, 0.11, 'triangle', 0.07);
   }
 }
 
