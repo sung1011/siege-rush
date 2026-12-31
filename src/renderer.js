@@ -1,0 +1,1661 @@
+// Detailed 2.5D hand-crafted miniature tabletop renderer for Siege Rush (孤城破阵)
+
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
+export class BattleRenderer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.viewW = 420;
+    this.viewH = 640;
+    this.wallY = 568;
+    this.dpr = 1;
+    this.terrainCache = null;
+    this.dustMotes = [];
+  }
+
+  resize(width, height) {
+    this.viewW = Math.max(300, Math.floor(width));
+    this.viewH = Math.max(360, Math.floor(height));
+    this.wallY = this.viewH - 74;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.floor(this.viewW * this.dpr);
+    this.canvas.height = Math.floor(this.viewH * this.dpr);
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    this.bakeTerrain();
+    this.initDustMotes();
+    return { viewW: this.viewW, viewH: this.viewH, wallY: this.wallY };
+  }
+
+  initDustMotes() {
+    this.dustMotes = [];
+    for (let i = 0; i < 24; i++) {
+      this.dustMotes.push({
+        x: Math.random() * this.viewW,
+        y: Math.random() * this.wallY,
+        r: 1 + Math.random() * 1.8,
+        vx: 6 + Math.random() * 10,
+        vy: -3 + Math.random() * 6,
+        alpha: 0.14 + Math.random() * 0.2,
+      });
+    }
+  }
+
+  // Deterministic pseudo-random for crisp baked terrain
+  seededRand(seed) {
+    let s = seed % 2147483647;
+    if (s <= 0) s += 2147483646;
+    return () => {
+      s = (s * 16807) % 2147483647;
+      return (s - 1) / 2147483646;
+    };
+  }
+
+  bakeTerrain() {
+    const off = document.createElement('canvas');
+    off.width = Math.floor(this.viewW * this.dpr);
+    off.height = Math.floor(this.viewH * this.dpr);
+    const c = off.getContext('2d');
+    c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    const W = this.viewW;
+    const H = this.viewH;
+    const wallY = this.wallY;
+    const rnd = this.seededRand(1337);
+
+    // 1. Warm sunlit loess battlefield base
+    const baseGrad = c.createLinearGradient(0, 0, 0, wallY);
+    baseGrad.addColorStop(0, '#bfa06f');
+    baseGrad.addColorStop(0.28, '#d4b886');
+    baseGrad.addColorStop(0.75, '#cbb07f');
+    baseGrad.addColorStop(1, '#b69766');
+    c.fillStyle = baseGrad;
+    c.fillRect(0, 0, W, H);
+
+    // 2. Subtle organic terrain contours (meadow flanks & dry earth patches)
+    for (let i = 0; i < 34; i++) {
+      const px = rnd() * W;
+      const py = rnd() * (wallY - 30);
+      const rx = 22 + rnd() * 55;
+      const ry = 12 + rnd() * 28;
+      const nearEdge = px < W * 0.22 || px > W * 0.78;
+      c.fillStyle = nearEdge
+        ? `rgba(116, 134, 72, ${0.14 + rnd() * 0.14})`
+        : `rgba(148, 114, 68, ${0.07 + rnd() * 0.08})`;
+      c.beginPath();
+      c.ellipse(px, py, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // 3. Soft grassy side ridges framing the siege valley
+    const leftGrad = c.createLinearGradient(0, 0, W * 0.22, 0);
+    leftGrad.addColorStop(0, 'rgba(84, 102, 52, 0.45)');
+    leftGrad.addColorStop(1, 'rgba(84, 102, 52, 0)');
+    c.fillStyle = leftGrad;
+    c.fillRect(0, 0, W * 0.22, wallY);
+
+    const rightGrad = c.createLinearGradient(W, 0, W * 0.78, 0);
+    rightGrad.addColorStop(0, 'rgba(84, 102, 52, 0.45)');
+    rightGrad.addColorStop(1, 'rgba(84, 102, 52, 0)');
+    c.fillStyle = rightGrad;
+    c.fillRect(W * 0.78, 0, W * 0.22, wallY);
+
+    // 4. Worn central dirt battle road tapering toward gate
+    c.save();
+    c.beginPath();
+    c.moveTo(W * 0.29, 0);
+    c.quadraticCurveTo(W * 0.26, wallY * 0.5, W * 0.34, wallY);
+    c.lineTo(W * 0.66, wallY);
+    c.quadraticCurveTo(W * 0.74, wallY * 0.5, W * 0.71, 0);
+    c.closePath();
+    const roadGrad = c.createLinearGradient(0, 0, 0, wallY);
+    roadGrad.addColorStop(0, 'rgba(155, 118, 72, 0.22)');
+    roadGrad.addColorStop(0.5, 'rgba(176, 138, 86, 0.28)');
+    roadGrad.addColorStop(1, 'rgba(138, 104, 62, 0.32)');
+    c.fillStyle = roadGrad;
+    c.fill();
+    c.restore();
+
+    // Subtle wagon ruts along the road (organic soft strokes, not dashed)
+    c.strokeStyle = 'rgba(116, 84, 46, 0.16)';
+    c.lineWidth = 4;
+    for (const side of [-1, 1]) {
+      c.beginPath();
+      c.moveTo(W * 0.5 + side * W * 0.11, 0);
+      c.bezierCurveTo(
+        W * 0.5 + side * W * 0.13,
+        wallY * 0.33,
+        W * 0.5 + side * W * 0.08,
+        wallY * 0.68,
+        W * 0.5 + side * W * 0.075,
+        wallY - 18
+      );
+      c.stroke();
+    }
+
+    // 5. Scattered pebbles & soil grain
+    for (let i = 0; i < 110; i++) {
+      const gx = rnd() * W;
+      const gy = rnd() * (wallY - 22);
+      const r = 1 + rnd() * 2.1;
+      c.fillStyle = rnd() < 0.5 ? 'rgba(92, 68, 40, 0.22)' : 'rgba(246, 228, 190, 0.25)';
+      c.beginPath();
+      c.arc(gx, gy, r, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // 6. Shallow Defensive Moat / Trench (护城沟) + Timber Drawbridge in front of gate
+    const moatY = wallY - 19;
+    const gateW = 78;
+    const gateLeft = W / 2 - gateW / 2;
+
+    c.fillStyle = 'rgba(62, 44, 28, 0.45)';
+    c.fillRect(0, moatY - 3, W, 16);
+    const waterGrad = c.createLinearGradient(0, moatY, 0, moatY + 12);
+    waterGrad.addColorStop(0, '#4f6d73');
+    waterGrad.addColorStop(0.5, '#68898e');
+    waterGrad.addColorStop(1, '#3c5559');
+    c.fillStyle = waterGrad;
+    c.fillRect(0, moatY, W, 11);
+
+    // Water glints
+    c.strokeStyle = 'rgba(218, 240, 240, 0.28)';
+    c.lineWidth = 1.2;
+    for (let wx = 12; wx < W - 12; wx += 36) {
+      if (wx > gateLeft - 14 && wx < gateLeft + gateW + 14) continue;
+      c.beginPath();
+      c.moveTo(wx, moatY + 4);
+      c.lineTo(wx + 16, moatY + 4);
+      c.stroke();
+    }
+
+    // Timber Drawbridge over moat leading directly into gate
+    c.fillStyle = '#734a26';
+    c.fillRect(gateLeft - 2, moatY - 4, gateW + 4, 20);
+    c.strokeStyle = '#3d2410';
+    c.lineWidth = 1.5;
+    c.strokeRect(gateLeft - 2, moatY - 4, gateW + 4, 20);
+    for (let py = moatY; py < moatY + 16; py += 4) {
+      c.strokeStyle = 'rgba(42, 24, 10, 0.45)';
+      c.beginPath();
+      c.moveTo(gateLeft - 1, py);
+      c.lineTo(gateLeft + gateW + 1, py);
+      c.stroke();
+    }
+
+    // Wooden defensive stakes (拒马桩) flanking moat
+    for (const sx of [26, 56, 86, W - 86, W - 56, W - 26]) {
+      if (sx > gateLeft - 18 && sx < gateLeft + gateW + 18) continue;
+      this.drawStakes(c, sx, moatY - 9);
+    }
+
+    // 7. Layered Stylized Pine Clusters & Weathered Rocks on valley flanks
+    const decorSpots = [];
+    for (let i = 0; i < 16; i++) {
+      const left = i % 2 === 0;
+      const x = left ? 10 + rnd() * (W * 0.14) : W - 10 - rnd() * (W * 0.14);
+      const y = 26 + (i / 16) * (wallY - 95) + (rnd() - 0.5) * 24;
+      decorSpots.push({ x, y, kind: rnd() < 0.65 ? 'pine' : 'rock', s: 9 + rnd() * 7 });
+    }
+    decorSpots.sort((a, b) => a.y - b.y);
+    for (const d of decorSpots) {
+      if (d.kind === 'pine') {
+        this.drawLayeredPine(c, d.x, d.y, d.s);
+      } else {
+        this.drawWeatheredRock(c, d.x, d.y, d.s);
+      }
+    }
+
+    // 8. Soft top-edge atmospheric depth vignette
+    const topFog = c.createLinearGradient(0, 0, 0, 44);
+    topFog.addColorStop(0, 'rgba(66, 48, 28, 0.34)');
+    topFog.addColorStop(1, 'rgba(66, 48, 28, 0)');
+    c.fillStyle = topFog;
+    c.fillRect(0, 0, W, 44);
+
+    this.terrainCache = off;
+  }
+
+  drawStakes(c, x, y) {
+    c.strokeStyle = '#4e331a';
+    c.lineWidth = 2.4;
+    c.beginPath();
+    c.moveTo(x - 8, y + 6);
+    c.lineTo(x + 8, y - 4);
+    c.moveTo(x + 8, y + 6);
+    c.lineTo(x - 8, y - 4);
+    c.stroke();
+    c.fillStyle = '#e5cfa3';
+    c.fillRect(x - 8, y - 5, 2, 2);
+    c.fillRect(x + 6, y - 5, 2, 2);
+  }
+
+  drawLayeredPine(c, x, y, s) {
+    // Drop shadow
+    c.fillStyle = 'rgba(38, 28, 16, 0.28)';
+    c.beginPath();
+    c.ellipse(x + 4, y + 6, s * 1.05, s * 0.62, 0, 0, Math.PI * 2);
+    c.fill();
+
+    // Trunk hint
+    c.fillStyle = '#5a3a1e';
+    c.fillRect(x - 2, y + 1, 4, 6);
+
+    // 3 tiered foliage crowns with warm top-left sunlight
+    const layers = [
+      { dy: 0, r: s * 1.0, col: '#355233' },
+      { dy: -s * 0.32, r: s * 0.78, col: '#486b42' },
+      { dy: -s * 0.58, r: s * 0.5, col: '#678c59' },
+    ];
+    for (const l of layers) {
+      c.fillStyle = l.col;
+      c.beginPath();
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2;
+        const rad = l.r * (i % 2 === 0 ? 1.05 : 0.78);
+        const px = x + Math.cos(a) * rad;
+        const py = y + l.dy + Math.sin(a) * rad * 0.85;
+        if (i === 0) c.moveTo(px, py);
+        else c.lineTo(px, py);
+      }
+      c.closePath();
+      c.fill();
+    }
+  }
+
+  drawWeatheredRock(c, x, y, s) {
+    c.fillStyle = 'rgba(38, 28, 16, 0.24)';
+    c.beginPath();
+    c.ellipse(x + 3, y + 4, s * 1.0, s * 0.58, 0.2, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = '#8b7b65';
+    c.beginPath();
+    c.moveTo(x - s, y + 2);
+    c.lineTo(x - s * 0.55, y - s * 0.55);
+    c.lineTo(x + s * 0.35, y - s * 0.65);
+    c.lineTo(x + s * 0.95, y);
+    c.lineTo(x + s * 0.4, y + s * 0.45);
+    c.lineTo(x - s * 0.6, y + s * 0.4);
+    c.closePath();
+    c.fill();
+
+    // Sunlit top facet
+    c.fillStyle = '#b4a38a';
+    c.beginPath();
+    c.moveTo(x - s * 0.55, y - s * 0.55);
+    c.lineTo(x + s * 0.35, y - s * 0.65);
+    c.lineTo(x + s * 0.15, y - s * 0.05);
+    c.lineTo(x - s * 0.6, y - s * 0.08);
+    c.closePath();
+    c.fill();
+  }
+
+  render(state, dt = 0.016) {
+    const ctx = this.ctx;
+    const W = this.viewW;
+    const H = this.viewH;
+    const now = performance.now() / 1000;
+
+    ctx.save();
+    if (state && state.shake > 0.2) {
+      ctx.translate(
+        (Math.random() - 0.5) * state.shake * 2,
+        (Math.random() - 0.5) * state.shake * 2
+      );
+    }
+
+    // 1. Baked Sunlit Terrain
+    if (this.terrainCache) {
+      ctx.drawImage(this.terrainCache, 0, 0, W, H);
+    }
+
+    if (!state) {
+      this.drawCityWall(ctx, null, 0, 0, now);
+      ctx.restore();
+      return;
+    }
+
+    // 2. Danger Proximity Glow near moat when enemies press close
+    let closeThreat = 0;
+    for (const e of state.enemies) {
+      if (!e.dead && !e.isSupply && e.y > this.wallY - 115) {
+        closeThreat = Math.max(closeThreat, clamp((e.y - (this.wallY - 115)) / 95, 0, 1));
+      }
+    }
+    if (closeThreat > 0.15) {
+      const pulse = 0.55 + Math.sin(now * 9) * 0.45;
+      const dangerGrad = ctx.createLinearGradient(0, this.wallY - 90, 0, this.wallY);
+      dangerGrad.addColorStop(0, 'rgba(200, 38, 28, 0)');
+      dangerGrad.addColorStop(1, `rgba(200, 38, 28, ${closeThreat * 0.28 * pulse})`);
+      ctx.fillStyle = dangerGrad;
+      ctx.fillRect(0, this.wallY - 90, W, 90);
+    }
+
+    // 3. Optional Tap-to-Focus Target Reticle
+    if (state.focusTarget && !state.focusTarget.dead) {
+      const ft = state.focusTarget;
+      ctx.save();
+      ctx.translate(ft.x, ft.y);
+      ctx.rotate(now * 2.4);
+      ctx.strokeStyle = 'rgba(255, 224, 96, 0.9)';
+      ctx.lineWidth = 2;
+      const r = ft.radius + 9 + Math.sin(now * 8) * 2;
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, a + 0.2, a + 1.15);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 4. Craters & Scorched Ground
+    for (const cr of state.craters) {
+      const alpha = clamp(cr.life / 4.5, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = cr.molten ? '#3c1b10' : '#4a3622';
+      ctx.beginPath();
+      ctx.ellipse(cr.x, cr.y, cr.r, cr.r * 0.68, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (cr.molten) {
+        const g = ctx.createRadialGradient(cr.x, cr.y, 2, cr.x, cr.y, cr.r * 0.85);
+        g.addColorStop(0, 'rgba(255, 178, 56, 0.85)');
+        g.addColorStop(0.6, 'rgba(220, 68, 20, 0.5)');
+        g.addColorStop(1, 'rgba(180, 32, 10, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(cr.x, cr.y, cr.r * 0.85, cr.r * 0.58, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 5. Burning Oil Pools with Multi-Layer Flickering Flame Tongues
+    for (const p of state.oilPools) {
+      this.drawOilPool(ctx, p, now);
+    }
+
+    // 6. Catapult Landing Telegraphs
+    for (const b of state.boulders) {
+      const ratio = clamp(b.t / b.flight, 0, 1);
+      ctx.save();
+      ctx.strokeStyle = `rgba(196, 40, 28, ${0.35 + ratio * 0.55})`;
+      ctx.fillStyle = `rgba(196, 40, 28, ${0.08 + ratio * 0.14})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(b.tx, b.ty, b.radius, b.radius * 0.72, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(b.tx, b.ty, b.radius * ratio, b.radius * 0.72 * ratio, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 7. Embedded Spent Arrows (tactile battlefield aftermath)
+    if (state.stuckArrows) {
+      for (const sa of state.stuckArrows) {
+        const a = clamp(sa.life / 1.5, 0, 1);
+        ctx.save();
+        ctx.globalAlpha = a * 0.75;
+        ctx.translate(sa.x, sa.y);
+        ctx.rotate(sa.ang);
+        ctx.strokeStyle = '#6c4d2d';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-9, 0);
+        ctx.lineTo(1, 0);
+        ctx.stroke();
+        ctx.fillStyle = '#eee3cc';
+        ctx.fillRect(-10, -1.5, 3, 3);
+        ctx.restore();
+      }
+    }
+
+    // 8. Treasure Chests
+    for (const ch of state.chests) {
+      this.drawChest(ctx, ch, now);
+    }
+
+    // 9. Rolling Spiked Logs
+    for (const lg of state.logs) {
+      this.drawRollingLog(ctx, lg);
+    }
+
+    // 10. Depth-Sorted Enemies + Sally Force
+    const drawables = [];
+    for (const e of state.enemies) {
+      if (!e.dead) drawables.push({ y: e.y, kind: 'enemy', ref: e });
+    }
+    if (
+      state.sally.status === 'burst' ||
+      state.sally.status === 'active' ||
+      state.sally.status === 'retreat'
+    ) {
+      for (const r of state.sally.retinue) {
+        drawables.push({ y: r.y, kind: 'retinue', ref: r });
+      }
+      drawables.push({ y: state.sally.y, kind: 'general', ref: state.sally });
+    }
+    drawables.sort((a, b) => a.y - b.y);
+
+    // Draw grounded hoofbeat dust puffs & scorch tracks behind cavalry
+    if (state.sally.trail.length > 0) {
+      for (const pt of state.sally.trail) {
+        const a = clamp(pt.life / pt.maxLife, 0, 1);
+        const expand = 1 + (1 - a) * 0.9;
+        ctx.fillStyle = pt.flame
+          ? `rgba(235, 108, 30, ${a * 0.42})`
+          : `rgba(146, 114, 72, ${a * 0.34})`;
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y + 11, pt.size * expand, pt.size * 0.58 * expand, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    for (const item of drawables) {
+      if (item.kind === 'enemy') this.drawEnemy(ctx, item.ref, now);
+      else if (item.kind === 'retinue') this.drawRetinueRider(ctx, item.ref, state.general, now);
+      else this.drawGeneralHero(ctx, state.sally, state.general, now);
+    }
+
+    // 11. Slash Arcs (Tapered crescent martial weapon smears)
+    if (state.slashes) {
+      for (const sl of state.slashes) {
+        this.drawSlashArc(ctx, sl);
+      }
+    }
+
+    // 12. Architectural 2.5D City Wall, Mounted Siege Weapons & Swinging Gate
+    this.drawCityWall(ctx, state, state.gateOpen, state.wallFlash, now);
+
+    // 13. Airborne Projectiles (Arrows, Oil Jars, Catapult Boulders)
+    for (const a of state.arrows) {
+      this.drawArrow(ctx, a);
+    }
+    for (const j of state.oilJars) {
+      this.drawOilJar(ctx, j, now);
+    }
+    for (const b of state.boulders) {
+      this.drawBoulder(ctx, b);
+    }
+
+    // 14. Shockwaves, Particles & Atmospheric Dust
+    for (const sw of state.shockwaves) {
+      const alpha = clamp(sw.life / sw.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = sw.color;
+      ctx.lineWidth = sw.lineWidth;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const p of state.particles) {
+      const alpha = clamp(p.life / p.maxLife, 0, 1);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      if (p.shape === 'rect') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot || 0);
+        ctx.fillRect(-p.size, -p.size * 0.45, p.size * 2, p.size * 0.9);
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Subtle sunlit dust motes drifting across the siege valley
+    for (const m of this.dustMotes) {
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      if (m.x > W + 4) m.x = -4;
+      if (m.y < 0) m.y = this.wallY;
+      if (m.y > this.wallY) m.y = 0;
+      ctx.fillStyle = `rgba(255, 240, 200, ${m.alpha})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 15. Crisp Floating Combat Numbers & Callouts
+    for (const ft of state.floatTexts) {
+      const alpha = clamp(ft.life / (ft.maxLife * 0.6), 0, 1);
+      const scale = ft.life > ft.maxLife * 0.82 ? 1.18 : 1;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(ft.x, ft.y);
+      ctx.scale(scale, scale);
+      ctx.font = `900 ${ft.size}px "Noto Sans SC", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3.2;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(24, 13, 6, 0.92)';
+      ctx.strokeText(ft.text, 0, 0);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, 0, 0);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // ================= Architectural Fortress Wall & Dynamic Mounted Weapons =================
+
+  drawCityWall(ctx, state, gateOpen, wallFlash, now) {
+    const W = this.viewW;
+    const H = this.viewH;
+    const wallY = this.wallY;
+    const wallH = H - wallY;
+    const gateW = 78;
+    const gateLeft = W / 2 - gateW / 2;
+
+    // 1. Stone Wall Front Masonry Face
+    const frontGrad = ctx.createLinearGradient(0, wallY, 0, H);
+    frontGrad.addColorStop(0, wallFlash > 0 ? '#a85a47' : '#8d7f6d');
+    frontGrad.addColorStop(0.28, '#736555');
+    frontGrad.addColorStop(1, '#473c30');
+    ctx.fillStyle = frontGrad;
+    ctx.fillRect(0, wallY, W, wallH);
+
+    // Individual coursed stone bricks for real texture
+    ctx.strokeStyle = 'rgba(42, 33, 24, 0.36)';
+    ctx.lineWidth = 1;
+    const brickH = 12;
+    const brickW = 28;
+    for (let row = 0; row < Math.ceil(wallH / brickH); row++) {
+      const y = wallY + 8 + row * brickH;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+      const offset = (row % 2) * (brickW / 2);
+      for (let x = offset; x < W; x += brickW) {
+        if (x > gateLeft - 4 && x < gateLeft + gateW + 4) continue;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + brickH);
+        ctx.stroke();
+      }
+    }
+
+    // Top parapet stone walkway
+    ctx.fillStyle = '#a49580';
+    ctx.fillRect(0, wallY - 3, W, 9);
+    ctx.fillStyle = '#c2b39b';
+    ctx.fillRect(0, wallY - 3, W, 2.5);
+
+    // Sculpted Crenellations (垛口)
+    const merlonW = 20;
+    const gapW = 10;
+    for (let x = 36; x < W - 36; x += merlonW + gapW) {
+      if (x + merlonW > gateLeft - 10 && x < gateLeft + gateW + 10) continue;
+      ctx.fillStyle = '#5a4e41';
+      ctx.fillRect(x, wallY - 2, merlonW, 5);
+      ctx.fillStyle = '#b4a58f';
+      ctx.fillRect(x, wallY - 9, merlonW, 8);
+      ctx.fillStyle = '#d3c5ad';
+      ctx.fillRect(x, wallY - 9, merlonW, 2);
+    }
+
+    // 2. Dynamic Mounted Siege Equipment on the Wall (visually rewards unlocking skills!)
+    if (state) {
+      const slots = state.slots;
+      const hasArrows = slots.find((s) => s && s.id === 'arrows');
+      const hasLogs = slots.find((s) => s && s.id === 'logs');
+      const hasOil = slots.find((s) => s && s.id === 'oil');
+      const hasCatapult = slots.find((s) => s && s.id === 'catapult');
+
+      // Archer defender standing on parapet right beside gate
+      if (hasArrows) {
+        const archerCount = hasArrows.level >= 4 ? 4 : hasArrows.level >= 2 ? 2 : 1;
+        const positions =
+          archerCount === 1
+            ? [gateLeft - 22]
+            : archerCount === 2
+              ? [gateLeft - 22, gateLeft + gateW + 22]
+              : [gateLeft - 42, gateLeft - 20, gateLeft + gateW + 20, gateLeft + gateW + 42];
+        for (const ax of positions) {
+          this.drawWallArcher(ctx, ax, wallY - 6, hasArrows.fireFlash > 0, hasArrows.level >= 5);
+        }
+      }
+
+      // Timber Log Rack on left-mid parapet
+      if (hasLogs) {
+        const lx = gateLeft - 56;
+        ctx.fillStyle = '#543518';
+        ctx.fillRect(lx - 15, wallY - 6, 30, 8);
+        ctx.fillStyle = hasLogs.level >= 5 ? '#c4521c' : '#8d5b2d';
+        ctx.beginPath();
+        ctx.roundRect(lx - 13, wallY - 12, 26, 7, 3);
+        ctx.fill();
+      }
+
+      // Boiling Fire-Oil Cauldron on right-mid parapet
+      if (hasOil) {
+        const ox = gateLeft + gateW + 56;
+        ctx.fillStyle = '#332924';
+        ctx.beginPath();
+        ctx.arc(ox, wallY - 5, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff8a24';
+        ctx.beginPath();
+        ctx.arc(ox, wallY - 6, 5.5 + Math.sin(now * 12) * 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Wooden Counterweight Catapult on left/right corner
+      if (hasCatapult) {
+        const cx = 64;
+        ctx.fillStyle = '#633c1b';
+        ctx.fillRect(cx - 12, wallY - 4, 24, 12);
+        ctx.strokeStyle = '#9c6734';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(cx, wallY + 4);
+        ctx.lineTo(cx, wallY - (hasCatapult.fireFlash > 0 ? 18 : 10));
+        ctx.stroke();
+        ctx.fillStyle = hasCatapult.level >= 5 ? '#ff7c2b' : '#8d8071';
+        ctx.beginPath();
+        ctx.arc(cx, wallY - (hasCatapult.fireFlash > 0 ? 18 : 10), 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. Corner Watchtowers with Pagoda Roofs & Fluttering Banners
+    for (const side of [-1, 1]) {
+      const tx = side === -1 ? 22 : W - 22;
+      ctx.fillStyle = '#5e5042';
+      ctx.fillRect(tx - 19, wallY - 12, 38, 48);
+      ctx.fillStyle = '#7e6d5b';
+      ctx.fillRect(tx - 21, wallY - 15, 42, 7);
+
+      // Curved tiled roof eave
+      ctx.fillStyle = '#3c4957';
+      ctx.beginPath();
+      ctx.moveTo(tx - 24, wallY - 14);
+      ctx.lineTo(tx, wallY - 27);
+      ctx.lineTo(tx + 24, wallY - 14);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#d6ab56';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Fluttering crimson swallowtail war banner
+      const flutter = Math.sin(now * 5.2 + tx) * 3;
+      ctx.strokeStyle = '#e5bd67';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tx, wallY - 46);
+      ctx.lineTo(tx, wallY - 24);
+      ctx.stroke();
+
+      ctx.fillStyle = '#c42921';
+      ctx.beginPath();
+      ctx.moveTo(tx, wallY - 44);
+      ctx.lineTo(tx + 18 * -side, wallY - 40 + flutter);
+      ctx.lineTo(tx + 13 * -side, wallY - 35 + flutter * 0.6);
+      ctx.lineTo(tx + 18 * -side, wallY - 30 + flutter);
+      ctx.lineTo(tx, wallY - 31);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 4. Central Gatehouse Arch & Swinging Timber Double Doors
+    ctx.fillStyle = '#1b110a';
+    ctx.beginPath();
+    ctx.roundRect(gateLeft, wallY + 4, gateW, 48, [14, 14, 0, 0]);
+    ctx.fill();
+
+    // Warm interior golden battlelight glow when gate opens!
+    if (gateOpen > 0.08) {
+      const glow = ctx.createRadialGradient(
+        W / 2,
+        wallY + 26,
+        6,
+        W / 2,
+        wallY + 20,
+        54
+      );
+      glow.addColorStop(0, `rgba(255, 212, 102, ${gateOpen * 0.72})`);
+      glow.addColorStop(1, 'rgba(255, 160, 48, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(gateLeft - 14, wallY - 24, gateW + 28, 72);
+    }
+
+    // Stone archway frame
+    ctx.strokeStyle = '#b9a78e';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.roundRect(gateLeft - 2, wallY + 3, gateW + 4, 49, [16, 16, 0, 0]);
+    ctx.stroke();
+
+    // Left & Right Heavy Oak Doors swinging open
+    const doorW = (gateW / 2) * (1 - gateOpen * 0.88);
+    if (doorW > 2) {
+      const doorGrad = ctx.createLinearGradient(gateLeft, wallY + 6, gateLeft, wallY + 50);
+      doorGrad.addColorStop(0, '#7c4522');
+      doorGrad.addColorStop(1, '#4f2912');
+      ctx.fillStyle = doorGrad;
+      ctx.fillRect(gateLeft + 2, wallY + 9, doorW - 2, 42);
+      ctx.fillRect(gateLeft + gateW - doorW, wallY + 9, doorW - 2, 42);
+
+      // Iron crossbar & brass rivets
+      ctx.fillStyle = '#332820';
+      ctx.fillRect(gateLeft + 2, wallY + 20, doorW - 2, 3);
+      ctx.fillRect(gateLeft + gateW - doorW, wallY + 20, doorW - 2, 3);
+      ctx.fillRect(gateLeft + 2, wallY + 37, doorW - 2, 3);
+      ctx.fillRect(gateLeft + gateW - doorW, wallY + 37, doorW - 2, 3);
+
+      if (doorW > 13) {
+        ctx.fillStyle = '#e8ba58';
+        for (const dy of [15, 29, 44]) {
+          ctx.beginPath();
+          ctx.arc(gateLeft + doorW * 0.55, wallY + dy, 2.2, 0, Math.PI * 2);
+          ctx.arc(gateLeft + gateW - doorW * 0.55, wallY + dy, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Mini Gatehouse Signboard Plaque (孤城)
+    ctx.fillStyle = '#3a1b10';
+    ctx.strokeStyle = '#e2b254';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(W / 2 - 22, wallY - 12, 44, 15, 3);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = '900 10px "Noto Serif SC", serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffe399';
+    ctx.fillText('孤 城', W / 2, wallY - 1);
+  }
+
+  drawWallArcher(ctx, x, y, firing, evolved) {
+    ctx.save();
+    ctx.translate(x, y + (firing ? 2 : 0));
+    // Tiny armored defender
+    ctx.fillStyle = evolved ? '#d49a2a' : '#b83227';
+    ctx.beginPath();
+    ctx.roundRect(-5.5, -2, 11, 9, 3);
+    ctx.fill();
+    // Helmet
+    ctx.fillStyle = evolved ? '#ffe278' : '#d5c7b2';
+    ctx.beginPath();
+    ctx.arc(0, -5, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    // Drawn bow facing upward
+    ctx.strokeStyle = evolved ? '#ffdf6b' : '#7c4c22';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -6, 8, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ================= Multi-Part Q-Style Miniatures =================
+
+  drawEnemy(ctx, e, now) {
+    const stride = e.stunTimer > 0 ? 0 : Math.sin(e.wobblePhase);
+    const bob = Math.abs(stride) * 2.2;
+    const hit = e.hitFlash > 0;
+
+    ctx.save();
+    ctx.translate(e.x, e.y);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(32, 20, 10, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(0, e.radius * 0.78, e.radius * 0.95, e.radius * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(0, -bob);
+
+    if (e.isSupply) {
+      this.drawSupplyWagon(ctx, e, hit, now);
+    } else if (e.isDrum) {
+      this.drawDrumCart(ctx, e, hit, now);
+    } else if (e.isWoodSiege) {
+      this.drawSiegeVehicle(ctx, e, hit, now);
+    } else {
+      this.drawInfantryUnit(ctx, e, hit, stride);
+    }
+
+    // Status indicators above unit
+    if (e.arrowMark > 0) {
+      ctx.fillStyle = '#ffe15c';
+      ctx.strokeStyle = '#5c2808';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -e.radius - 15);
+      ctx.lineTo(4.5, -e.radius - 10);
+      ctx.lineTo(0, -e.radius - 5);
+      ctx.lineTo(-4.5, -e.radius - 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (e.stunTimer > 0) {
+      const a = now * 7;
+      for (let k = 0; k < 2; k++) {
+        const sx = Math.cos(a + k * Math.PI) * 9;
+        const sy = -e.radius - 11 + Math.sin(a + k * Math.PI) * 2.5;
+        ctx.fillStyle = '#fff078';
+        ctx.beginPath();
+        ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Crisp HP bar
+    if (!e.isBoss && (e.hp < e.maxHp || e.isSupply || e.isDrum || e.isWoodSiege)) {
+      const bw = Math.max(22, e.radius * 1.9);
+      const bh = 4;
+      const by = -e.radius - 10;
+      ctx.fillStyle = 'rgba(20, 12, 8, 0.8)';
+      ctx.beginPath();
+      ctx.roundRect(-bw / 2 - 1, by - 1, bw + 2, bh + 2, 2);
+      ctx.fill();
+      ctx.fillStyle = e.isSupply ? '#ffd24d' : '#e44234';
+      ctx.fillRect(-bw / 2, by, bw * clamp(e.hp / e.maxHp, 0, 1), bh);
+    }
+
+    ctx.restore();
+  }
+
+  drawInfantryUnit(ctx, e, hit, stride) {
+    const r = e.radius;
+
+    // Animated tiny boots
+    ctx.fillStyle = '#261e19';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.35, r * 0.55 + stride * 2, 3, 2.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(r * 0.35, r * 0.55 - stride * 2, 3, 2.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Weapon held at right flank (spear / ladder)
+    if (e.weakToArrows) {
+      // Bamboo Siege Ladder over shoulder
+      ctx.strokeStyle = '#d4aa62';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.55, -13);
+      ctx.lineTo(r * 0.55, 11);
+      ctx.moveTo(r * 1.15, -13);
+      ctx.lineTo(r * 1.15, 11);
+      for (let ly = -10; ly <= 8; ly += 4.5) {
+        ctx.moveTo(r * 0.55, ly);
+        ctx.lineTo(r * 1.15, ly);
+      }
+      ctx.stroke();
+    } else if (!e.shielded) {
+      // Footman polearm spear pointing downward toward wall
+      ctx.strokeStyle = '#6f4c2b';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.8, -r * 0.9);
+      ctx.lineTo(r * 0.8, r * 1.25 + stride * 1.5);
+      ctx.stroke();
+      ctx.fillStyle = '#dce5ef';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.8, r * 1.55 + stride * 1.5);
+      ctx.lineTo(r * 0.55, r * 1.05 + stride * 1.5);
+      ctx.lineTo(r * 1.05, r * 1.05 + stride * 1.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Armored Torso Tunic
+    ctx.fillStyle = hit ? '#ffffff' : e.color;
+    ctx.strokeStyle = '#1e252e';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.82, -r * 0.35, r * 1.64, r * 1.05, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Shoulder armor plates
+    ctx.fillStyle = hit ? '#ffffff' : e.helmet;
+    ctx.beginPath();
+    ctx.arc(-r * 0.72, -r * 0.1, r * 0.35, 0, Math.PI * 2);
+    ctx.arc(r * 0.72, -r * 0.1, r * 0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Head + Face + Crested Helmet
+    ctx.fillStyle = hit ? '#ffffff' : '#f2cfb0';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.25, r * 0.56, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = hit ? '#ffffff' : e.helmet;
+    ctx.strokeStyle = '#253140';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.42, r * 0.62, Math.PI * 0.95, Math.PI * 2.05);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Helmet top spike/plume
+    ctx.fillStyle = e.weakToArrows ? '#a962d6' : '#c93a32';
+    ctx.beginPath();
+    ctx.arc(0, -r * 1.02, 2.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Heavy Iron Tower Shield in front
+    if (e.shielded) {
+      ctx.save();
+      if (e.stunTimer > 0) ctx.rotate(0.45);
+      const sw = r * 1.85;
+      const sh = 10;
+      ctx.fillStyle = hit ? '#ffffff' : e.armorBreak > 0 ? '#7c8794' : '#4a5a6e';
+      ctx.strokeStyle = '#dce7f2';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-sw / 2, r * 0.22, sw, sh, 4);
+      ctx.fill();
+      ctx.stroke();
+      // Center bronze shield boss
+      ctx.fillStyle = '#d9a441';
+      ctx.beginPath();
+      ctx.arc(0, r * 0.22 + sh / 2, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  drawSupplyWagon(ctx, e, hit, now) {
+    const dir = e.vx >= 0 ? 1 : -1;
+    // Wooden wagon chassis
+    ctx.fillStyle = hit ? '#ffffff' : '#7b481b';
+    ctx.strokeStyle = '#361d09';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-21, -12, 42, 24, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Piled golden grain sacks & treasure chest glint
+    ctx.fillStyle = hit ? '#ffffff' : '#e8be59';
+    ctx.beginPath();
+    ctx.ellipse(-7, -3, 8, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(6, -3, 8, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 3, 9, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#996c1b';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Spoked Wheels
+    ctx.fillStyle = '#2d1a0b';
+    ctx.fillRect(-16, 10, 9, 5);
+    ctx.fillRect(7, 10, 9, 5);
+    ctx.fillRect(-16, -15, 9, 4);
+    ctx.fillRect(7, -15, 9, 4);
+
+    // Fluttering yellow supply banner
+    ctx.strokeStyle = '#f5dc93';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(0, -10);
+    ctx.lineTo(0, -25);
+    ctx.stroke();
+    ctx.fillStyle = '#e5a41e';
+    ctx.fillRect(0, -25, 13 * -dir, 9);
+    ctx.font = '900 9px "Noto Sans SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#381e06';
+    ctx.fillText('粮', 6.5 * -dir, -17.5);
+
+    // Pulsing golden gleam
+    const g = 0.5 + Math.sin(now * 8) * 0.5;
+    ctx.strokeStyle = `rgba(255, 228, 110, ${0.4 + g * 0.5})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 23 + g * 3, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  drawDrumCart(ctx, e, hit, now) {
+    const beat = Math.sin(now * 10) > 0.65 ? 1.07 : 1;
+    ctx.save();
+    ctx.scale(beat, beat);
+
+    // Iron-rimmed cart platform
+    ctx.fillStyle = hit ? '#ffffff' : '#59291d';
+    ctx.strokeStyle = '#29100a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-20, -16, 40, 32, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Giant Lacquered Crimson War Drum
+    ctx.fillStyle = hit ? '#ffffff' : '#a8221b';
+    ctx.beginPath();
+    ctx.arc(0, 0, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f7e5be';
+    ctx.strokeStyle = '#d99f38';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '900 11px "Noto Serif SC", serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#7d1812';
+    ctx.fillText('鼓', 0, 4);
+    ctx.restore();
+  }
+
+  drawSiegeVehicle(ctx, e, hit, now) {
+    const w = e.radius * 1.65;
+    const h = e.radius * 1.85;
+
+    // 4 heavy spiked wheels
+    ctx.fillStyle = '#28180d';
+    for (const wx of [-w / 2 - 4, w / 2 - 2]) {
+      ctx.fillRect(wx, -h * 0.35, 6, 12);
+      ctx.fillRect(wx, h * 0.12, 6, 12);
+    }
+
+    // Sloped armored timber shed roof
+    ctx.fillStyle = hit ? '#ffffff' : e.color;
+    ctx.strokeStyle = e.helmet;
+    ctx.lineWidth = e.isBoss ? 3.2 : 2.2;
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // Roof ridge + plank lines
+    ctx.strokeStyle = 'rgba(255, 224, 168, 0.3)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -h / 2 + 3);
+    ctx.lineTo(0, h / 2 - 3);
+    ctx.stroke();
+
+    // Iron Battering Ram Head poking downward
+    ctx.fillStyle = e.isBoss ? '#f7c348' : '#b7c2cc';
+    ctx.strokeStyle = '#2c221b';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-10, h / 2 - 3);
+    ctx.lineTo(10, h / 2 - 3);
+    ctx.lineTo(0, h / 2 + (e.isBoss ? 18 : 13));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Boss Crowned Warlord & Twin War Flags
+    if (e.isBoss) {
+      const wave = Math.sin(now * 6) * 4;
+      for (const side of [-1, 1]) {
+        const fx = side * (w * 0.38);
+        ctx.strokeStyle = '#ffd96b';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(fx, -h / 2 + 2);
+        ctx.lineTo(fx, -h / 2 - 22);
+        ctx.stroke();
+        ctx.fillStyle = '#c41e1e';
+        ctx.beginPath();
+        ctx.moveTo(fx, -h / 2 - 22);
+        ctx.lineTo(fx + side * 14, -h / 2 - 16 + wave);
+        ctx.lineTo(fx, -h / 2 - 10);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Boss medallion
+      ctx.fillStyle = '#8f1713';
+      ctx.strokeStyle = '#ffd666';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '900 14px "Noto Serif SC", serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffe58c';
+      ctx.fillText('帅', 0, 5);
+    } else {
+      ctx.font = '900 12px "Noto Serif SC", serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fff0cc';
+      ctx.fillText('冲', 0, 4);
+    }
+  }
+
+  // ================= Our Mounted General & Cavalry Retinue =================
+
+  drawRetinueRider(ctx, r, general, now) {
+    const spd = Math.hypot(r.vx || 0, r.vy || 0);
+    const moveFactor = clamp(spd / 95, 0, 1);
+    const strideSin = Math.sin(r.phase);
+    const gallopHop = Math.max(0, strideSin) * 2.4 * moveFactor;
+    const lean = clamp((r.vx || 0) * 0.0022, -0.22, 0.22);
+
+    ctx.save();
+    ctx.translate(r.x, r.y);
+
+    // Firmly anchored ground shadow (shrinks slightly at stride hop peak)
+    const shScale = 1 - gallopHop * 0.05;
+    ctx.fillStyle = 'rgba(26, 15, 8, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(0, 9, 9.5 * shScale, 4.8 * shScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.translate(0, -gallopHop);
+    ctx.rotate(lean);
+
+    // Animated kicking horse legs
+    const legSwing = strideSin * 3.8 * moveFactor;
+    ctx.strokeStyle = '#3d2414';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-4, 4);
+    ctx.lineTo(-4.5, 9.5 + legSwing);
+    ctx.moveTo(4, 4);
+    ctx.lineTo(4.5, 9.5 - legSwing);
+    ctx.moveTo(-3.5, -2);
+    ctx.lineTo(-4.5, 3 - legSwing);
+    ctx.moveTo(3.5, -2);
+    ctx.lineTo(4.5, 3 + legSwing);
+    ctx.stroke();
+
+    // Warhorse body
+    ctx.fillStyle = '#633f26';
+    ctx.strokeStyle = '#2b190d';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 1.5, 6.8, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Fluttering cape
+    const flutter = Math.sin(now * 12 + r.phase) * 2 * moveFactor;
+    ctx.fillStyle = general.color;
+    ctx.beginPath();
+    ctx.moveTo(-5.5, 0);
+    ctx.lineTo(5.5, 0);
+    ctx.lineTo(4 + flutter, 11);
+    ctx.lineTo(-4 + flutter, 11);
+    ctx.closePath();
+    ctx.fill();
+
+    // Armored Rider & Helmet
+    ctx.fillStyle = general.color;
+    ctx.strokeStyle = '#ffe79c';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, -2.5, 5.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff5d6';
+    ctx.beginPath();
+    ctx.arc(0, -4.2, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Lance thrusting slightly when attacking
+    const thrust = r.swingAnim > 0 ? -5 : 0;
+    ctx.strokeStyle = '#f6df9d';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(5.5, 4);
+    ctx.lineTo(6.5, -13 + thrust);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  drawGeneralHero(ctx, s, g, now) {
+    const spd = Math.hypot(s.vx || 0, s.vy || 0);
+    const moveFactor = clamp(spd / 110, 0, 1);
+    const strideSin = Math.sin(s.stridePhase || now * 11);
+    // Crisp grounded hoofbeat hop (stays on earth at bottom of stride!)
+    const gallopHop = Math.max(0, strideSin) * 3.4 * moveFactor;
+    const lean = clamp((s.vx || 0) * 0.0024, -0.26, 0.26);
+    const swingKick = s.swingAnim > 0 ? Math.sin((s.swingAnim / 0.22) * Math.PI) : 0;
+
+    ctx.save();
+    ctx.translate(s.x, s.y);
+
+    // Anchored earth shadow (never floats away from ground plane!)
+    const shScale = 1 - gallopHop * 0.04;
+    ctx.fillStyle = 'rgba(26, 15, 8, 0.42)';
+    ctx.beginPath();
+    ctx.ellipse(0, 14, 17 * shScale, 8.5 * shScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Grounded Command Halo flat on earth
+    ctx.strokeStyle = s.flameBuff > 0 ? 'rgba(255, 125, 28, 0.85)' : 'rgba(255, 224, 114, 0.72)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 12, 23 + Math.sin(now * 8) * 1.5, 12, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.translate(0, -gallopHop);
+    ctx.rotate(lean);
+
+    // Animated 4 galloping horse legs
+    const legSwing = strideSin * 5.2 * moveFactor;
+    const horseLegCol =
+      g.id === 'zhouyu' ? '#b8ac99' : g.id === 'zhangfei' ? '#1c191b' : '#4a2412';
+    ctx.strokeStyle = horseLegCol;
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    // Rear legs
+    ctx.moveTo(-6, 7);
+    ctx.lineTo(-7, 15 + legSwing);
+    ctx.moveTo(6, 7);
+    ctx.lineTo(7, 15 - legSwing);
+    // Front legs
+    ctx.moveTo(-6.5, -3);
+    ctx.lineTo(-8, 5 - legSwing);
+    ctx.moveTo(6.5, -3);
+    ctx.lineTo(8, 5 + legSwing);
+    ctx.stroke();
+
+    // Warhorse Body
+    const horseCol =
+      g.id === 'zhouyu' ? '#ede4d5' : g.id === 'zhangfei' ? '#2c292b' : '#7a3f22';
+    ctx.fillStyle = horseCol;
+    ctx.strokeStyle = '#24140b';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 11, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Horse head + bridle nodding with gallop
+    const headNod = -strideSin * 1.6 * moveFactor;
+    ctx.fillStyle = horseCol;
+    ctx.beginPath();
+    ctx.ellipse(0, -14 + headNod, 4.8, 6.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Crimson & Gold Saddlecloth
+    ctx.fillStyle = g.color;
+    ctx.fillRect(-9.5, -2, 19, 9.5);
+    ctx.strokeStyle = '#ffd966';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(-9.5, -2, 19, 9.5);
+
+    // Heroic Flowing Cloak
+    const capeSway = Math.sin(now * 12) * 3.5 * (0.35 + moveFactor * 0.65);
+    ctx.fillStyle = g.color;
+    ctx.beginPath();
+    ctx.moveTo(-9.5, -4);
+    ctx.lineTo(9.5, -4);
+    ctx.lineTo(7.5 + capeSway, 15);
+    ctx.lineTo(-7.5 + capeSway, 15);
+    ctx.closePath();
+    ctx.fill();
+
+    // Hero Torso & Helmet Crest
+    ctx.fillStyle = g.color;
+    ctx.strokeStyle = '#fff0b3';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, -5, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Twin Hero Plumes (雉鸡翎)
+    ctx.strokeStyle = '#ffe275';
+    ctx.lineWidth = 1.9;
+    ctx.beginPath();
+    ctx.moveTo(-3, -15);
+    ctx.quadraticCurveTo(-11, -23, -14 + capeSway * 0.5, -17);
+    ctx.moveTo(3, -15);
+    ctx.quadraticCurveTo(11, -23, 14 + capeSway * 0.5, -17);
+    ctx.stroke();
+
+    // Hero Initial Emblem
+    ctx.font = '900 12px "Noto Serif SC", serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff9e6';
+    ctx.fillText(g.name[0], 0, -1);
+
+    // Signature Weapon with Swing Recoil Animation
+    ctx.save();
+    ctx.translate(10, 2);
+    ctx.rotate(-0.15 - swingKick * 1.15);
+    ctx.strokeStyle = s.flameBuff > 0 ? '#ff942e' : '#f7e5b0';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 8);
+    ctx.lineTo(3, -24);
+    ctx.stroke();
+    ctx.fillStyle = s.flameBuff > 0 ? '#ffae3d' : '#fff4d4';
+    ctx.beginPath();
+    ctx.arc(3, -24, 5.5, -Math.PI * 0.7, Math.PI * 0.4);
+    ctx.fill();
+    ctx.restore();
+
+    // Carried Treasure Pill
+    if (s.carriedChests > 0) {
+      ctx.save();
+      ctx.rotate(-lean);
+      ctx.fillStyle = 'rgba(38, 18, 8, 0.9)';
+      ctx.strokeStyle = '#ffe170';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-24, -46, 48, 16, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '900 10px "Noto Sans SC", sans-serif';
+      ctx.fillStyle = '#ffe46e';
+      ctx.fillText(`💎 ×${s.carriedChests}`, 0, -34.5);
+      ctx.restore();
+    }
+
+    // Remaining Sally Duration Bar under General
+    if (s.status === 'active') {
+      ctx.save();
+      ctx.rotate(-lean);
+      const bw = 38;
+      ctx.fillStyle = 'rgba(20, 12, 8, 0.8)';
+      ctx.beginPath();
+      ctx.roundRect(-bw / 2 - 1, 21, bw + 2, 6, 3);
+      ctx.fill();
+      ctx.fillStyle = '#ffd95e';
+      ctx.fillRect(-bw / 2, 22, bw * clamp(s.phaseTimer / s.stayMax, 0, 1), 4);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  // ================= Weapons, Loot & VFX =================
+
+  drawSlashArc(ctx, sl) {
+    const a = clamp(sl.life / sl.maxLife, 0, 1);
+    ctx.save();
+    ctx.translate(sl.x, sl.y);
+    ctx.rotate(sl.angle);
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = sl.color;
+    ctx.lineWidth = sl.width * a;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, sl.radius, -sl.sweep / 2, sl.sweep / 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(1.5, sl.width * 0.35 * a);
+    ctx.beginPath();
+    ctx.arc(0, 0, sl.radius, -sl.sweep * 0.38, sl.sweep * 0.38);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawOilPool(ctx, p, now) {
+    const alpha = clamp(p.life / 1.1, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Glossy irregular oil slick
+    ctx.fillStyle = 'rgba(34, 20, 12, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, p.radius, p.radius * 0.72, 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(p.x + p.radius * 0.32, p.y + 4, p.radius * 0.55, p.radius * 0.42, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Inner fire glow
+    const grad = ctx.createRadialGradient(p.x, p.y, 4, p.x, p.y, p.radius);
+    grad.addColorStop(0, 'rgba(255, 215, 84, 0.78)');
+    grad.addColorStop(0.55, 'rgba(235, 92, 22, 0.58)');
+    grad.addColorStop(1, 'rgba(180, 32, 10, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, p.radius, p.radius * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Animated dancing flame tongues
+    const tongues = 5;
+    for (let i = 0; i < tongues; i++) {
+      const ang = (i / tongues) * Math.PI * 2 + p.x * 0.1;
+      const fx = p.x + Math.cos(ang) * p.radius * 0.48;
+      const fy = p.y + Math.sin(ang) * p.radius * 0.34;
+      const fh = 10 + Math.sin(now * 16 + i * 2.1) * 5;
+      ctx.fillStyle = i % 2 === 0 ? '#ff9124' : '#ffd24d';
+      ctx.beginPath();
+      ctx.moveTo(fx - 5, fy);
+      ctx.quadraticCurveTo(fx, fy - fh * 1.4, fx + 5, fy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  drawChest(ctx, ch, now) {
+    const bob = Math.sin(ch.bob) * 3.5;
+    ctx.save();
+    ctx.translate(ch.x, ch.y + bob);
+
+    // Spinning golden sunrays
+    ctx.save();
+    ctx.rotate(now * 1.4);
+    ctx.fillStyle = 'rgba(255, 226, 106, 0.28)';
+    for (let i = 0; i < 6; i++) {
+      ctx.rotate(Math.PI / 3);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-4, -26);
+      ctx.lineTo(4, -26);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Chest shadow
+    ctx.fillStyle = 'rgba(36, 18, 8, 0.32)';
+    ctx.beginPath();
+    ctx.ellipse(0, 12 - bob * 0.5, 14, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Ornate lacquered chest
+    ctx.fillStyle = '#a82b18';
+    ctx.strokeStyle = '#ffe06b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(-13, -10, 26, 20, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Curved lid highlight
+    ctx.fillStyle = '#c83c24';
+    ctx.fillRect(-11, -8, 22, 6);
+
+    // Gold bands & lock clasp
+    ctx.fillStyle = '#ffe77a';
+    ctx.fillRect(-13, -2, 26, 3.5);
+    ctx.fillRect(-3.5, -5, 7, 9);
+
+    // Decay timer ring
+    const frac = clamp(ch.life / ch.maxLife, 0, 1);
+    ctx.strokeStyle = frac < 0.3 ? '#ff4a38' : '#fff0a8';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  drawArrow(ctx, a) {
+    const ang = Math.atan2(a.vy, a.vx);
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.rotate(ang);
+
+    // Soft wind streak behind arrow
+    const trailGrad = ctx.createLinearGradient(-26, 0, 2, 0);
+    trailGrad.addColorStop(0, 'rgba(255, 240, 190, 0)');
+    trailGrad.addColorStop(1, a.evolved ? 'rgba(255, 212, 72, 0.7)' : 'rgba(255, 248, 224, 0.45)');
+    ctx.strokeStyle = trailGrad;
+    ctx.lineWidth = a.evolved ? 4 : 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-26, 0);
+    ctx.lineTo(2, 0);
+    ctx.stroke();
+
+    // Shaft
+    ctx.strokeStyle = a.evolved ? '#ffe266' : '#85582e';
+    ctx.lineWidth = a.evolved ? 2.6 : 2;
+    ctx.beginPath();
+    ctx.moveTo(-13, 0);
+    ctx.lineTo(7, 0);
+    ctx.stroke();
+
+    // White feather fletching
+    ctx.strokeStyle = a.evolved ? '#fff4b8' : '#f7f1e3';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-13, 0);
+    ctx.lineTo(-16, -3.5);
+    ctx.moveTo(-13, 0);
+    ctx.lineTo(-16, 3.5);
+    ctx.stroke();
+
+    // Steel / Gold arrowhead
+    ctx.fillStyle = a.evolved ? '#ff9922' : '#dfe7ef';
+    ctx.beginPath();
+    ctx.moveTo(10, 0);
+    ctx.lineTo(3, -3.5);
+    ctx.lineTo(4.5, 0);
+    ctx.lineTo(3, 3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  drawRollingLog(ctx, lg) {
+    ctx.save();
+    ctx.translate(lg.x, lg.y);
+
+    // Shadow underneath rolling log
+    ctx.fillStyle = 'rgba(30, 18, 9, 0.34)';
+    ctx.beginPath();
+    ctx.roundRect(-lg.width / 2, -2, lg.width, 18, 7);
+    ctx.fill();
+
+    // Cylindrical wood body shading
+    const grad = ctx.createLinearGradient(0, -11, 0, 11);
+    grad.addColorStop(0, lg.evolved ? '#e06422' : '#b27a45');
+    grad.addColorStop(0.45, lg.evolved ? '#8e3413' : '#7b4f26');
+    grad.addColorStop(1, '#432710');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = lg.evolved ? '#ffb64d' : '#38200d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-lg.width / 2, -10, lg.width, 20, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cut log end rings
+    ctx.fillStyle = '#d8b482';
+    ctx.beginPath();
+    ctx.ellipse(-lg.width / 2 + 4, 0, 3.5, 8, 0, 0, Math.PI * 2);
+    ctx.ellipse(lg.width / 2 - 4, 0, 3.5, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Iron bands & rolling spikes
+    const phase = ((lg.rot * 5) % 16) - 8;
+    ctx.strokeStyle = '#332b26';
+    ctx.lineWidth = 2.6;
+    for (const bx of [-lg.width * 0.24, lg.width * 0.24]) {
+      ctx.beginPath();
+      ctx.moveTo(bx, -10);
+      ctx.lineTo(bx, 10);
+      ctx.stroke();
+    }
+
+    // Iron studs rotating across log surface
+    ctx.fillStyle = lg.evolved ? '#ffd666' : '#cfd8e3';
+    for (let sx = -lg.width * 0.36; sx <= lg.width * 0.36; sx += 16) {
+      ctx.beginPath();
+      ctx.arc(sx, phase * 0.85, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  drawOilJar(ctx, j, now) {
+    const t = clamp(j.t / j.flight, 0, 1);
+    const arc = Math.sin(t * Math.PI) * 64;
+    const x = j.sx + (j.tx - j.sx) * t;
+    const y = j.sy + (j.ty - j.sy) * t - arc;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(t * 9);
+    ctx.fillStyle = '#6b3319';
+    ctx.strokeStyle = '#2d1408';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ff9d2e';
+    ctx.beginPath();
+    ctx.arc(0, -7, 3.8 + Math.sin(now * 25), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawBoulder(ctx, b) {
+    const t = clamp(b.t / b.flight, 0, 1);
+    const arc = Math.sin(t * Math.PI) * 125;
+    const x = b.sx + (b.tx - b.sx) * t;
+    const y = b.sy + (b.ty - b.sy) * t - arc;
+    const sz = 10 + Math.sin(t * Math.PI) * 8;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(t * 6);
+    ctx.fillStyle = b.evolved ? '#b33215' : '#65594c';
+    ctx.strokeStyle = '#2d251d';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      const r = sz * (i % 2 === 0 ? 1.05 : 0.82);
+      if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = b.evolved ? '#ffad38' : '#9c8e7d';
+    ctx.beginPath();
+    ctx.arc(-sz * 0.25, -sz * 0.25, sz * 0.38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}

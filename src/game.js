@@ -2,6 +2,7 @@ import {
   BASE_SALLY_CD,
   ENEMY_TYPES,
   GENERALS,
+  INITIAL_SALLY_WARMUP,
   MAX_WALL_HP,
   SALLY_UPGRADES,
   SIEGE_SKILLS,
@@ -9,8 +10,9 @@ import {
   STAGE_TIMELINE,
 } from './config.js';
 import { sfx } from './audio.js';
+import { BattleRenderer } from './renderer.js';
 
-const RING_CIRCUMFERENCE = 2 * Math.PI * 45; // Matches SVG r=45
+const RING_CIRCUMFERENCE = 2 * Math.PI * 45;
 
 const dom = {
   canvas: document.getElementById('battle-canvas'),
@@ -68,15 +70,13 @@ const dom = {
   btnChangeGeneral: document.getElementById('btn-change-general'),
 };
 
-const ctx = dom.canvas.getContext('2d');
+const renderer = new BattleRenderer(dom.canvas);
 
 let selectedGeneralId = GENERALS[0].id;
 let viewW = 420;
 let viewH = 640;
-let wallY = 576;
-let terrainProps = [];
+let wallY = 566;
 
-// Core game state
 let state = null;
 let lastFrameTime = 0;
 
@@ -101,36 +101,16 @@ function formatTime(sec) {
 
 function resizeCanvas() {
   const rect = dom.canvas.parentElement.getBoundingClientRect();
-  viewW = Math.max(300, Math.floor(rect.width));
-  viewH = Math.max(360, Math.floor(rect.height));
-  wallY = viewH - 64;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  dom.canvas.width = Math.floor(viewW * dpr);
-  dom.canvas.height = Math.floor(viewH * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  generateTerrainProps();
-}
-
-function generateTerrainProps() {
-  terrainProps = [];
-  const count = 18;
-  for (let i = 0; i < count; i++) {
-    const onLeft = i % 2 === 0;
-    const x = onLeft ? rand(8, viewW * 0.17) : rand(viewW * 0.83, viewW - 8);
-    const y = rand(24, wallY - 30);
-    terrainProps.push({
-      x,
-      y,
-      kind: i % 3 === 0 ? 'pine' : 'rock',
-      size: rand(7, 13),
-    });
-  }
+  const dims = renderer.resize(rect.width, rect.height);
+  viewW = dims.viewW;
+  viewH = dims.viewH;
+  wallY = dims.wallY;
 }
 
 function createInitialState(generalId) {
   const general = GENERALS.find((g) => g.id === generalId) || GENERALS[0];
   return {
-    mode: 'playing', // 'title' | 'playing' | 'upgrade' | 'paused' | 'victory' | 'defeat'
+    mode: 'playing',
     general,
     time: 0,
     speedMult: 1,
@@ -140,38 +120,44 @@ function createInitialState(generalId) {
     wallFlash: 0,
     level: 1,
     xp: 0,
-    xpNeeded: 42,
+    xpNeeded: 48,
     kills: 0,
     chestsCollected: 0,
     salliesLaunched: 0,
     rerollsLeft: 2,
     timelineIdx: 0,
-    spawnTimer: 0.7,
+    spawnTimer: 1.6,
     alertTimer: 0,
     triumphTimer: 0,
+    upgradeOpenAt: 0,
     shake: 0,
-    gateOpen: 0, // 0 closed -> 1 open
-    // 4 siege slots: pre-equip arrows Lv.1 so combat feels instant
+    gateOpen: 0,
+    focusTarget: null,
+    // Start with SLOW single-arrow bow (1 trajectory, 1.45s reload) for true flow progression!
     slots: [
-      { id: 'arrows', level: 1, cd: 0.25, maxCd: 1.05, fireFlash: 0 },
+      { id: 'arrows', level: 1, cd: 0.55, maxCd: 1.45, fireFlash: 0 },
       null,
       null,
       null,
     ],
-    sallyUpgrades: {}, // id -> stacks
-    // Sally Forth runtime
+    sallyUpgrades: {},
+    // Short 8s warm-up so player feels early slow-bow tension before first explosive Sally!
     sally: {
-      status: 'ready', // 'ready' | 'cooling' | 'burst' | 'active' | 'retreat'
-      cd: 0,
-      maxCd: BASE_SALLY_CD,
+      status: 'cooling',
+      cd: INITIAL_SALLY_WARMUP,
+      maxCd: INITIAL_SALLY_WARMUP,
       phaseTimer: 0,
       stayMax: general.duration,
       x: viewW / 2,
-      y: wallY + 8,
+      y: wallY + 10,
       vx: 0,
       vy: 0,
       facing: -Math.PI / 2,
+      stridePhase: 0,
+      dustTimer: 0,
       attackCd: 0,
+      swingAnim: 0,
+      swingSlowTimer: 0,
       whirlCd: 0,
       flameBuff: 0,
       carriedChests: 0,
@@ -179,15 +165,16 @@ function createInitialState(generalId) {
       retinue: [],
       trail: [],
     },
-    // Active world entities
     enemies: [],
     arrows: [],
+    stuckArrows: [],
     logs: [],
     oilJars: [],
     oilPools: [],
     boulders: [],
     craters: [],
     chests: [],
+    slashes: [],
     particles: [],
     shockwaves: [],
     floatTexts: [],
@@ -198,7 +185,7 @@ function createInitialState(generalId) {
   };
 }
 
-// ================= UI Builders =================
+// ================= UI Rendering =================
 
 function renderGeneralPicker() {
   dom.generalGrid.innerHTML = '';
@@ -268,7 +255,6 @@ function updateHudUI() {
   dom.hudKills.textContent = `⚔ ${state.kills}`;
   dom.hudChests.textContent = `💎 ${state.chestsCollected}`;
 
-  // Boss Bar
   if (state.bossRef && !state.bossRef.dead) {
     const b = state.bossRef;
     const pct = clamp((b.hp / b.maxHp) * 100, 0, 100);
@@ -280,13 +266,11 @@ function updateHudUI() {
     dom.bossBar.classList.add('hidden');
   }
 
-  // Dock General Info
   const retinueTarget = getRetinueTargetCount();
   dom.dockGeneralName.textContent = `${state.general.name} · ${state.general.title}`;
   dom.dockRetinueCount.textContent = `精锐亲卫 ×${retinueTarget}`;
   dom.dockSynergyHint.textContent = state.general.synergyHint;
 
-  // Sally Button State
   const s = state.sally;
   const hasChest = state.chests.length > 0;
   dom.btnSally.classList.remove('ready', 'cooling', 'active-sally', 'loot-alert');
@@ -309,7 +293,7 @@ function updateHudUI() {
     dom.sallyGlyph.textContent = '⏳';
     dom.sallyLabel.textContent = '整军';
     dom.sallySub.textContent = `${Math.ceil(s.cd)}s`;
-    const ratio = clamp(1 - s.cd / s.maxCd, 0, 1);
+    const ratio = clamp(1 - s.cd / Math.max(0.1, s.maxCd), 0, 1);
     dom.sallyRingProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - ratio));
     dom.sallyRingProgress.style.stroke = '#d59e3d';
   } else {
@@ -325,7 +309,6 @@ function updateHudUI() {
     dom.sallyRingProgress.style.stroke = '#ffcf5c';
   }
 
-  // Update skill slot veils smoothly
   const slotEls = dom.skillSlots.children;
   for (let i = 0; i < 4; i++) {
     const slot = state.slots[i];
@@ -341,7 +324,7 @@ function updateHudUI() {
   }
 }
 
-function showAlert(text, urgent = false, duration = 3.8) {
+function showAlert(text, urgent = false, duration = 4.0) {
   dom.alertText.textContent = text;
   dom.alertIcon.textContent = urgent ? '⚠' : '⚑';
   dom.alertBanner.classList.toggle('urgent', urgent);
@@ -355,7 +338,7 @@ function showTriumphToast(kills, chests, healed) {
   if (healed > 0) parts.push(`修城 +${Math.round(healed)}`);
   dom.triumphDetail.textContent = parts.join(' · ');
   dom.triumphToast.classList.remove('hidden');
-  state.triumphTimer = 2.2;
+  state.triumphTimer = 2.4;
 }
 
 // ================= Helpers & Stats =================
@@ -370,7 +353,7 @@ function getRetinueTargetCount() {
 
 function getSallyMaxCd() {
   const haste = getSallyStacks('sally_haste');
-  return Math.max(7.5, BASE_SALLY_CD * Math.pow(0.78, haste));
+  return Math.max(8.5, BASE_SALLY_CD * Math.pow(0.8, haste));
 }
 
 function getSallyDuration() {
@@ -385,9 +368,9 @@ function getSlotById(skillId) {
   return state.slots.find((s) => s && s.id === skillId) || null;
 }
 
-function addFloatText(x, y, text, color = '#fff7e0', size = 13, vy = -44) {
+function addFloatText(x, y, text, color = '#fff7e0', size = 13, vy = -40) {
   state.floatTexts.push({
-    x: x + rand(-8, 8),
+    x: x + rand(-7, 7),
     y,
     text,
     color,
@@ -398,7 +381,7 @@ function addFloatText(x, y, text, color = '#fff7e0', size = 13, vy = -44) {
   });
 }
 
-function spawnParticles(x, y, color, count = 8, speed = 85, size = 3.5) {
+function spawnParticles(x, y, color, count = 8, speed = 85, size = 3.5, shape = 'circle') {
   for (let i = 0; i < count; i++) {
     const ang = rand(0, Math.PI * 2);
     const spd = rand(speed * 0.35, speed);
@@ -409,8 +392,10 @@ function spawnParticles(x, y, color, count = 8, speed = 85, size = 3.5) {
       vy: Math.sin(ang) * spd,
       color,
       size: rand(size * 0.6, size * 1.3),
-      life: rand(0.28, 0.58),
-      maxLife: 0.58,
+      shape,
+      rot: rand(0, Math.PI * 2),
+      life: rand(0.28, 0.56),
+      maxLife: 0.56,
     });
   }
 }
@@ -428,27 +413,40 @@ function addShockwave(x, y, maxR, color, lineWidth = 4, duration = 0.35) {
   });
 }
 
+function addSlashArc(x, y, angle, radius, color = '#ffe588', sweep = 2.0, width = 7) {
+  state.slashes.push({
+    x,
+    y,
+    angle,
+    radius,
+    color,
+    sweep,
+    width,
+    life: 0.22,
+    maxLife: 0.22,
+  });
+}
+
 // ================= Enemy Spawning & Damage =================
 
 function spawnEnemy(typeKey, customX = null, customY = null) {
   const def = ENEMY_TYPES[typeKey];
   if (!def) return null;
 
-  // Mild time scaling so late waves stay exciting without turning spongey
-  const timeScale = 1 + (state.time / STAGE_DURATION) * 1.35;
+  const timeScale = 1 + (state.time / STAGE_DURATION) * 1.25;
   const maxHp = Math.round(def.hp * (def.isBoss ? 1 : timeScale));
 
-  let x = customX !== null ? customX : rand(32, viewW - 32);
+  let x = customX !== null ? customX : rand(38, viewW - 38);
   let y = customY !== null ? customY : rand(-42, -16);
   let vx = 0;
   let vy = def.speed;
 
   if (def.isSupply) {
     const fromLeft = Math.random() < 0.5;
-    x = fromLeft ? -18 : viewW + 18;
-    y = rand(viewH * 0.24, viewH * 0.48);
+    x = fromLeft ? -20 : viewW + 20;
+    y = rand(viewH * 0.28, viewH * 0.48);
     vx = fromLeft ? def.speed : -def.speed;
-    vy = 4;
+    vy = 3;
   }
 
   const enemy = {
@@ -480,7 +478,7 @@ function spawnEnemy(typeKey, customX = null, customY = null) {
     stunTimer: 0,
     slowTimer: 0,
     armorBreak: 0,
-    drumPulseCd: 2.2,
+    drumPulseCd: 2.4,
     bossChest70: false,
     bossChest35: false,
     wobblePhase: rand(0, Math.PI * 2),
@@ -497,15 +495,15 @@ function spawnEnemy(typeKey, customX = null, customY = null) {
 
 function dropChest(x, y, label = '战利品金箱') {
   state.chests.push({
-    x: clamp(x, 32, viewW - 32),
-    y: clamp(y, 50, wallY - 38),
-    life: 20,
-    maxLife: 20,
+    x: clamp(x, 36, viewW - 36),
+    y: clamp(y, 58, wallY - 46),
+    life: 22,
+    maxLife: 22,
     bob: rand(0, Math.PI * 2),
     label,
   });
-  spawnParticles(x, y, '#ffe066', 14, 110, 4);
-  addFloatText(x, y - 16, '💎 金箱掉落！', '#ffe275', 14, -36);
+  spawnParticles(x, y, '#ffe066', 14, 105, 3.8);
+  addFloatText(x, y - 18, '💎 金箱掉落！', '#ffe275', 14, -36);
 }
 
 function damageEnemy(enemy, rawDmg, opts = {}) {
@@ -517,15 +515,14 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
   let tagText = opts.tag || '';
   let isCrit = !!opts.crit;
 
-  // Soft counter rules: never 0 damage, counters feel awesome
   if (source === 'arrow') {
     if (enemy.weakToArrows) {
       dmg *= 1.85;
       isCrit = true;
     } else if (enemy.shielded && enemy.stunTimer <= 0 && enemy.armorBreak <= 0) {
-      dmg *= 0.5;
+      dmg *= 0.48;
       textColor = '#c5d2de';
-      if (Math.random() < 0.25) tagText = '盾挡';
+      if (Math.random() < 0.3) tagText = '盾挡';
     }
   }
 
@@ -543,7 +540,6 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
     dmg *= 1.3;
   }
 
-  // Synergies when General / Retinue hits enemies
   if (source === 'sally') {
     if (enemy.stunTimer > 0) {
       dmg *= 2.6;
@@ -551,7 +547,7 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
       tagText = '破阵暴击!';
       textColor = '#ffd84d';
     } else if (enemy.arrowMark > 0) {
-      dmg *= 1.9;
+      dmg *= 1.85;
       isCrit = true;
       tagText = '箭伤斩杀!';
       textColor = '#ffe680';
@@ -566,8 +562,9 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
   enemy.hitFlash = 0.12;
 
   if (opts.knockback && !enemy.isBoss) {
-    const kb = enemy.isWoodSiege ? opts.knockback * 0.35 : opts.knockback;
+    const kb = enemy.isWoodSiege ? opts.knockback * 0.32 : opts.knockback;
     enemy.y = Math.max(16, enemy.y - kb);
+    spawnParticles(enemy.x, enemy.y + enemy.radius * 0.6, '#b89b6d', 2, 35, 2.6);
   }
   if (opts.stun && !enemy.isBoss) {
     enemy.stunTimer = Math.max(enemy.stunTimer, opts.stun);
@@ -582,7 +579,6 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
     enemy.armorBreak = Math.max(enemy.armorBreak, 4.5);
   }
 
-  // Boss milestone chests to create dramatic mid-fight Sally moments
   if (enemy.isBoss) {
     const ratio = enemy.hp / enemy.maxHp;
     if (!enemy.bossChest70 && ratio <= 0.72) {
@@ -597,9 +593,9 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
   }
 
   if (tagText) {
-    addFloatText(enemy.x, enemy.y - enemy.radius - 12, `${tagText} ${dmg}`, textColor, 14, -55);
-  } else if (isCrit || source !== 'burn' || Math.random() < 0.4) {
-    addFloatText(enemy.x, enemy.y - enemy.radius - 4, String(dmg), textColor, isCrit ? 15 : 12, -40);
+    addFloatText(enemy.x, enemy.y - enemy.radius - 13, `${tagText} ${dmg}`, textColor, 14, -52);
+  } else if (isCrit || source !== 'burn' || Math.random() < 0.38) {
+    addFloatText(enemy.x, enemy.y - enemy.radius - 4, String(dmg), textColor, isCrit ? 15 : 12, -38);
   }
 
   if (enemy.hp <= 0) {
@@ -612,31 +608,29 @@ function damageEnemy(enemy, rawDmg, opts = {}) {
 function killEnemy(enemy, bySally = false) {
   if (enemy.dead) return;
   enemy.dead = true;
+  if (state.focusTarget === enemy) state.focusTarget = null;
   state.kills += 1;
   if (bySally) state.sally.tripKills += 1;
 
-  // Siege kills accelerate Sally CD!
   if (state.sally.status === 'cooling') {
     const hasteMult = 1 + getSallyStacks('sally_haste');
     state.sally.cd = Math.max(0, state.sally.cd - 0.14 * hasteMult);
   }
 
-  // Particles tailored to enemy type
   if (enemy.isWoodSiege || enemy.isSupply || enemy.isDrum) {
-    spawnParticles(enemy.x, enemy.y, '#c89250', 16, 130, 5);
+    spawnParticles(enemy.x, enemy.y, '#9c6732', 14, 130, 5, 'rect');
     spawnParticles(enemy.x, enemy.y, '#ff9843', 10, 95, 4);
     state.shake = Math.max(state.shake, enemy.isBoss ? 12 : 6);
   } else {
-    spawnParticles(enemy.x, enemy.y, enemy.helmet, 7, 80, 3);
+    spawnParticles(enemy.x, enemy.y, enemy.helmet, 5, 75, 3);
+    spawnParticles(enemy.x, enemy.y, '#d6c19e', 4, 48, 4);
   }
 
-  // Auto-absorb base XP so pacing stays silky smooth
   gainXp(enemy.xp);
 
-  // Chest drops (high-value bonus treasure for Sally Forth!)
   if (enemy.alwaysDropChest) {
     dropChest(enemy.x, enemy.y);
-  } else if (enemy.type === 'shield' && Math.random() < 0.08) {
+  } else if (enemy.type === 'shield' && Math.random() < 0.06) {
     dropChest(enemy.x, enemy.y);
   }
 
@@ -651,7 +645,8 @@ function gainXp(amount) {
   while (state.xp >= state.xpNeeded) {
     state.xp -= state.xpNeeded;
     state.level += 1;
-    state.xpNeeded = Math.round(42 + (state.level - 1) * 26 + Math.pow(state.level, 1.38) * 6);
+    // Earned smooth XP curve: prevents early modal flooding & preserves flow state!
+    state.xpNeeded = Math.round(48 + (state.level - 1) * 40 + Math.pow(state.level - 1, 2) * 12);
     queueUpgrade('军功晋升 · 择一军策', false);
   }
 }
@@ -672,30 +667,33 @@ function updateSiegeSkills(dt) {
 function fireSiegeSkill(slot) {
   const lvl = slot.level;
   const evolved = lvl >= 5;
-  slot.fireFlash = 0.22;
+  slot.fireFlash = 0.24;
 
   if (slot.id === 'arrows') {
-    const count = [0, 3, 5, 5, 7, 11][lvl];
-    const dmg = [0, 17, 23, 27, 31, 44][lvl];
+    // Lv.1 = SLOW 1-arrow trajectory (1.45s)! Escalates dramatically to 7-arrow golden storm!
+    const count = [0, 1, 2, 2, 4, 7][lvl];
+    const dmg = [0, 24, 28, 31, 35, 46][lvl];
     const pierce = lvl >= 5 ? 99 : lvl >= 3 ? 2 : 1;
-    slot.maxCd = [0, 1.05, 0.92, 0.85, 0.72, 0.56][lvl];
+    slot.maxCd = [0, 1.45, 1.25, 1.1, 0.94, 0.72][lvl];
     slot.cd = slot.maxCd;
 
-    // Aim toward nearest enemy to wall
-    const target = findLowestEnemy();
-    const originX = viewW / 2;
-    const originY = wallY - 8;
-    const baseAngle = target
-      ? Math.atan2(target.y - originY, target.x - originX)
-      : -Math.PI / 2;
+    const target =
+      state.focusTarget && !state.focusTarget.dead ? state.focusTarget : findLowestEnemy();
+    const originX = count === 1 ? viewW / 2 - 61 : viewW / 2;
+    const originY = wallY - 12;
+    // Slight lead prediction for moving supply wagons
+    const leadX = target ? target.x + (target.vx || 0) * 0.28 : viewW / 2;
+    const leadY = target ? target.y + (target.isSupply ? 0 : target.baseSpeed * 0.16) : 80;
+    const baseAngle = target ? Math.atan2(leadY - originY, leadX - originX) : -Math.PI / 2;
 
-    const spread = evolved ? 0.92 : 0.56;
+    const spread = count === 1 ? 0 : count === 2 ? 0.18 : evolved ? 0.76 : 0.44;
     for (let i = 0; i < count; i++) {
       const t = count === 1 ? 0 : i / (count - 1) - 0.5;
       const ang = baseAngle + t * spread;
-      const speed = evolved ? 490 : 410;
+      const speed = evolved ? 490 : lvl === 1 ? 350 : 400;
+      const offsetX = count === 1 ? 0 : t * 26;
       state.arrows.push({
-        x: originX + rand(-18, 18),
+        x: originX + offsetX,
         y: originY,
         vx: Math.cos(ang) * speed,
         vy: Math.sin(ang) * speed,
@@ -703,32 +701,32 @@ function fireSiegeSkill(slot) {
         pierce,
         hitIds: new Set(),
         evolved,
-        life: 1.6,
+        life: 1.85,
       });
     }
     sfx.arrow();
   } else if (slot.id === 'logs') {
     const lanes = [0, 1, 2, 2, 3, 3][lvl];
     const width = [0, 56, 68, 76, 84, 98][lvl];
-    const dmg = [0, 26, 34, 48, 56, 78][lvl];
-    slot.maxCd = [0, 3.9, 3.6, 3.3, 2.7, 2.3][lvl];
+    const dmg = [0, 28, 36, 48, 56, 78][lvl];
+    slot.maxCd = [0, 4.4, 4.0, 3.6, 3.0, 2.5][lvl];
     slot.cd = slot.maxCd;
 
     const spacing = viewW / (lanes + 1);
     for (let i = 0; i < lanes; i++) {
-      const lx = clamp(spacing * (i + 1) + rand(-24, 24), width / 2 + 12, viewW - width / 2 - 12);
+      const lx = clamp(spacing * (i + 1) + rand(-22, 22), width / 2 + 16, viewW - width / 2 - 16);
       state.logs.push({
         x: lx,
-        y: wallY - 10,
-        vy: -(165 + lvl * 12),
+        y: wallY - 14,
+        vy: -(148 + lvl * 10),
         width,
         dmg,
         knockback: 26 + lvl * 6,
-        stun: 1.4 + lvl * 0.2,
+        stun: 1.45 + lvl * 0.2,
         evolved,
         hitIds: new Set(),
         rot: 0,
-        life: 3.1,
+        life: 3.4,
       });
     }
     sfx.logRoll();
@@ -737,21 +735,21 @@ function fireSiegeSkill(slot) {
     const jars = [0, 1, 1, 2, 2, 3][lvl];
     const radius = [0, 48, 62, 66, 74, 88][lvl];
     const dps = [0, 22, 32, 38, 54, 78][lvl];
-    const dur = [0, 4.5, 5.2, 5.5, 7.0, 8.0][lvl];
-    slot.maxCd = [0, 4.1, 3.8, 3.5, 3.1, 2.7][lvl];
+    const dur = [0, 4.6, 5.2, 5.6, 7.0, 8.0][lvl];
+    slot.maxCd = [0, 4.4, 4.0, 3.6, 3.2, 2.8][lvl];
     slot.cd = slot.maxCd;
 
     for (let i = 0; i < jars; i++) {
       const tgt = pickDenseEnemy() || findLowestEnemy();
-      const tx = tgt ? clamp(tgt.x + rand(-26, 26), 44, viewW - 44) : rand(60, viewW - 60);
-      const ty = tgt ? clamp(tgt.y + rand(-18, 22), 70, wallY - 54) : rand(140, wallY - 90);
+      const tx = tgt ? clamp(tgt.x + rand(-24, 24), 48, viewW - 48) : rand(64, viewW - 64);
+      const ty = tgt ? clamp(tgt.y + rand(-16, 20), 74, wallY - 62) : rand(140, wallY - 96);
       state.oilJars.push({
-        sx: viewW / 2 + (i - (jars - 1) / 2) * 30,
+        sx: viewW / 2 + 60,
         sy: wallY - 12,
         tx,
         ty,
         t: 0,
-        flight: 0.45 + i * 0.08,
+        flight: 0.5 + i * 0.1,
         radius,
         dps,
         dur,
@@ -761,8 +759,8 @@ function fireSiegeSkill(slot) {
   } else if (slot.id === 'catapult') {
     const shots = [0, 1, 1, 1, 2, 2][lvl];
     const radius = [0, 52, 68, 72, 78, 96][lvl];
-    const dmg = [0, 68, 92, 118, 145, 220][lvl];
-    slot.maxCd = [0, 4.3, 4.0, 3.7, 3.1, 2.6][lvl];
+    const dmg = [0, 72, 96, 122, 150, 225][lvl];
+    slot.maxCd = [0, 4.6, 4.2, 3.8, 3.2, 2.7][lvl];
     slot.cd = slot.maxCd;
 
     const sorted = [...state.enemies].sort((a, b) => b.hp - a.hp);
@@ -770,12 +768,12 @@ function fireSiegeSkill(slot) {
       const tgt = sorted[i % sorted.length];
       if (!tgt) break;
       state.boulders.push({
-        sx: i % 2 === 0 ? 48 : viewW - 48,
-        sy: wallY - 6,
-        tx: clamp(tgt.x, 36, viewW - 36),
-        ty: clamp(tgt.y + tgt.vy * 0.35, 42, wallY - 38),
+        sx: 64,
+        sy: wallY - 10,
+        tx: clamp(tgt.x, 38, viewW - 38),
+        ty: clamp(tgt.y + (tgt.isSupply ? 0 : tgt.baseSpeed * 0.35), 44, wallY - 46),
         t: 0,
-        flight: 0.62 + i * 0.12,
+        flight: 0.68 + i * 0.14,
         radius,
         dmg,
         shrapnel: lvl >= 3,
@@ -789,23 +787,23 @@ function findLowestEnemy() {
   let best = null;
   let maxY = -999;
   for (const e of state.enemies) {
-    if (!e.dead && e.y > maxY) {
+    if (!e.dead && !e.isSupply && e.y > maxY) {
       maxY = e.y;
       best = e;
     }
   }
+  if (!best && state.enemies.length > 0) return state.enemies[0];
   return best;
 }
 
 function pickDenseEnemy() {
   if (state.enemies.length === 0) return null;
-  // Prefer shielded/wood siege or dense cluster
   const priority = state.enemies.find((e) => !e.dead && (e.shielded || e.isWoodSiege));
-  if (priority && Math.random() < 0.65) return priority;
+  if (priority && Math.random() < 0.7) return priority;
   return state.enemies[Math.floor(Math.random() * state.enemies.length)];
 }
 
-// ================= Sally Forth (出军) State Machine =================
+// ================= Sally Forth (出军) — Weighty Grounded Cavalry Physics =================
 
 function triggerSallyForth() {
   if (!state || state.mode !== 'playing') return;
@@ -819,18 +817,24 @@ function triggerSallyForth() {
 
   s.status = 'burst';
   s.stayMax = getSallyDuration();
-  s.phaseTimer = 0.55;
+  s.phaseTimer = 0.65;
   s.maxCd = getSallyMaxCd();
   s.x = viewW / 2;
-  s.y = wallY + 6;
+  s.y = wallY + 8;
+  s.vx = 0;
+  s.vy = -state.general.speed * 0.95;
+  s.stridePhase = 0;
+  s.dustTimer = 0;
   s.carriedChests = 0;
   s.tripKills = 0;
-  s.attackCd = 0;
-  s.whirlCd = 0.6;
+  s.attackCd = 0.1;
+  s.swingAnim = 0;
+  s.swingSlowTimer = 0;
+  s.whirlCd = 0.8;
   s.flameBuff = state.general.special === 'flame_trail' ? s.stayMax : 0;
   s.trail = [];
 
-  // Spawn Elite Retinue in crisp V-formation
+  // Spawn Elite Cavalry Retinue in crisp wedge formation
   const count = getRetinueTargetCount();
   s.retinue = [];
   for (let i = 0; i < count; i++) {
@@ -838,36 +842,39 @@ function triggerSallyForth() {
     const rank = Math.floor(i / 2) + 1;
     s.retinue.push({
       x: viewW / 2 + side * rank * 14,
-      y: wallY + 12 + rank * 6,
-      offsetX: side * (16 + rank * 14),
-      offsetY: 14 + rank * 12,
-      attackCd: rand(0, 0.25),
+      y: wallY + 14 + rank * 8,
+      vx: 0,
+      vy: -state.general.speed * 0.8,
+      offsetX: side * (18 + rank * 15),
+      offsetY: 16 + rank * 13,
+      attackCd: rand(0.08, 0.3),
+      swingAnim: 0,
       phase: rand(0, Math.PI * 2),
     });
   }
 
   // Gate Burst Shockwave (instant wall rescue!)
   const isRoar = state.general.special === 'roar_knockback';
-  const burstRadius = isRoar ? 210 : 135;
-  addShockwave(viewW / 2, wallY - 4, burstRadius, isRoar ? '#68b7ff' : '#ffd262', 6, 0.45);
-  spawnParticles(viewW / 2, wallY - 6, '#f6d178', 22, 165, 4.5);
+  const burstRadius = isRoar ? 205 : 135;
+  addShockwave(viewW / 2, wallY - 8, burstRadius, isRoar ? '#68b7ff' : '#ffd262', 6, 0.48);
+  spawnParticles(viewW / 2, wallY - 10, '#cbb082', 20, 145, 5);
   addFloatText(
     viewW / 2,
-    wallY - 38,
+    wallY - 44,
     isRoar ? `${state.general.name}咆哮破阵！` : `${state.general.name}率精锐出军！`,
     '#ffe582',
     16,
-    -50
+    -46
   );
 
   for (const e of state.enemies) {
     if (e.dead) continue;
-    const d = dist(e.x, e.y, viewW / 2, wallY - 6);
+    const d = dist(e.x, e.y, viewW / 2, wallY - 8);
     if (d <= burstRadius) {
-      damageEnemy(e, state.general.baseDamage * (isRoar ? 1.5 : 0.9) * getSallyDamageMult(), {
+      damageEnemy(e, state.general.baseDamage * (isRoar ? 1.45 : 0.85) * getSallyDamageMult(), {
         source: 'sally',
-        knockback: isRoar ? 95 : 58,
-        stun: isRoar ? 2.1 : 0.9,
+        knockback: isRoar ? 90 : 54,
+        stun: isRoar ? 2.1 : 0.85,
         color: '#ffe078',
       });
     }
@@ -900,15 +907,15 @@ function triggerOilChainDetonation(originX, originY) {
   if (triggered > 0) {
     sfx.chainExplosion();
     state.shake = Math.max(state.shake, 9);
-    addFloatText(originX, originY - 26, '🔥 火烧连营！', '#ff9b42', 17, -55);
+    addFloatText(originX, originY - 28, '🔥 火烧连营！', '#ff9b42', 17, -50);
   }
 }
 
 function updateSally(dt) {
   const s = state.sally;
 
-  // Smooth gate animation
-  const wantOpen = s.status === 'burst' || s.status === 'retreat' ? 1 : s.status === 'active' ? 0.35 : 0;
+  const wantOpen =
+    s.status === 'burst' || s.status === 'retreat' ? 1 : s.status === 'active' ? 0.35 : 0;
   state.gateOpen += (wantOpen - state.gateOpen) * Math.min(1, dt * 8);
 
   if (s.status === 'cooling') {
@@ -925,35 +932,54 @@ function updateSally(dt) {
   const g = state.general;
   const dmgMult = getSallyDamageMult();
 
-  // Trail breadcrumbs
-  s.trail.push({ x: s.x, y: s.y, life: 0.34, flame: s.flameBuff > 0 });
+  if (s.swingAnim > 0) s.swingAnim = Math.max(0, s.swingAnim - dt);
+  if (s.swingSlowTimer > 0) s.swingSlowTimer = Math.max(0, s.swingSlowTimer - dt);
+  if (s.flameBuff > 0) s.flameBuff = Math.max(0, s.flameBuff - dt);
+
+  // Update grounded hoof-dust puffs
   for (let i = s.trail.length - 1; i >= 0; i--) {
     s.trail[i].life -= dt;
     if (s.trail[i].life <= 0) s.trail.splice(i, 1);
   }
 
-  if (s.flameBuff > 0) {
-    s.flameBuff = Math.max(0, s.flameBuff - dt);
+  const curSpeed = Math.hypot(s.vx, s.vy);
+  s.stridePhase += dt * (4 + curSpeed * 0.085);
+  s.dustTimer -= dt;
+  if (curSpeed > 32 && s.dustTimer <= 0) {
+    s.dustTimer = 0.14;
+    s.trail.push({
+      x: s.x + rand(-5, 5),
+      y: s.y + rand(-2, 3),
+      size: rand(5.5, 8.5),
+      life: 0.48,
+      maxLife: 0.48,
+      flame: s.flameBuff > 0,
+    });
   }
 
-  // Always check loot pickup during burst/active/retreat so player never feels cheated!
+  // Always scoop chests along path
   for (let i = state.chests.length - 1; i >= 0; i--) {
     const ch = state.chests[i];
     if (dist(s.x, s.y, ch.x, ch.y) <= g.lootRadius) {
       state.chests.splice(i, 1);
       s.carriedChests += 1;
       sfx.pickupChest();
-      spawnParticles(ch.x, ch.y, '#ffe470', 16, 120, 4);
-      addFloatText(s.x, s.y - 24, `💎 夺宝 ×${s.carriedChests}`, '#ffe46b', 15, -50);
+      spawnParticles(ch.x, ch.y, '#ffe470', 16, 110, 4);
+      addFloatText(s.x, s.y - 26, `💎 夺宝 ×${s.carriedChests}`, '#ffe46b', 15, -48);
     }
   }
 
+  // Phase 1: Weighty burst out of city gate
   if (s.status === 'burst') {
-    // Charge straight out into mid-lower arena
-    s.y -= g.speed * 1.15 * dt;
-    s.facing = -Math.PI / 2;
+    const desiredVx = 0;
+    const desiredVy = -g.speed * 0.98;
+    const steer = Math.min(1, dt * 6.5);
+    s.vx += (desiredVx - s.vx) * steer;
+    s.vy += (desiredVy - s.vy) * steer;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
     s.phaseTimer -= dt;
-    updateRetinuePositions(dt, dmgMult);
+    updateRetinuePositions(dt, dmgMult, false);
     if (s.phaseTimer <= 0) {
       s.status = 'active';
       s.phaseTimer = s.stayMax;
@@ -961,12 +987,12 @@ function updateSally(dt) {
     return;
   }
 
+  // Phase 2: Grounded Cavalry Steering (Loot Priority -> High-value target -> Nearest cluster)
   if (s.status === 'active') {
     s.phaseTimer -= dt;
 
-    // 1. Target selection: Chest first -> Supply/Drum -> Nearest/Dense enemy
     let tx = viewW / 2;
-    let ty = viewH * 0.45;
+    let ty = viewH * 0.46;
     let targetEnemy = null;
 
     if (state.chests.length > 0) {
@@ -982,13 +1008,12 @@ function updateSally(dt) {
       tx = bestChest.x;
       ty = bestChest.y;
     } else {
-      // Prioritize supply wagons or drum carts, else nearest enemy
       let bestScore = Infinity;
       for (const e of state.enemies) {
         if (e.dead) continue;
         let d = dist(s.x, s.y, e.x, e.y);
-        if (e.isSupply) d *= 0.45;
-        else if (e.isDrum) d *= 0.58;
+        if (e.isSupply) d *= 0.42;
+        else if (e.isDrum) d *= 0.56;
         else if (e.isWoodSiege) d *= 0.72;
         if (d < bestScore) {
           bestScore = d;
@@ -1004,64 +1029,90 @@ function updateSally(dt) {
     const dx = tx - s.x;
     const dy = ty - s.y;
     const d = Math.hypot(dx, dy);
-    if (d > 6) {
-      const moveSpeed = state.chests.length > 0 ? g.speed * 1.18 : g.speed;
-      s.x = clamp(s.x + (dx / d) * moveSpeed * dt, 24, viewW - 24);
-      s.y = clamp(s.y + (dy / d) * moveSpeed * dt, 34, wallY - 18);
-      s.facing = Math.atan2(dy, dx);
+
+    // Real cavalry momentum: slows smoothly on arrival & braces slightly when swinging weapon!
+    const swingFactor = s.swingSlowTimer > 0 ? 0.42 : 1;
+    const rushFactor = state.chests.length > 0 ? 1.08 : 1;
+    const arriveFactor = clamp(d / 36, 0.2, 1);
+    const maxSpd = g.speed * rushFactor * swingFactor * arriveFactor;
+
+    const desiredVx = d > 6 ? (dx / d) * maxSpd : 0;
+    const desiredVy = d > 6 ? (dy / d) * maxSpd : 0;
+    const accel = Math.min(1, dt * 5.8); // Turning inertia eliminates air-hockey gliding!
+    s.vx += (desiredVx - s.vx) * accel;
+    s.vy += (desiredVy - s.vy) * accel;
+
+    s.x = clamp(s.x + s.vx * dt, 26, viewW - 26);
+    s.y = clamp(s.y + s.vy * dt, 38, wallY - 24);
+    if (Math.hypot(s.vx, s.vy) > 8) {
+      s.facing = Math.atan2(s.vy, s.vx);
     }
 
-    // Oil Pool Synergy Check (Fire Enchant + Chain Detonation!)
+    // Oil Pool Synergy (Fire Enchant + Chain Detonation)
     for (const pool of state.oilPools) {
       if (!pool.detonated && dist(s.x, s.y, pool.x, pool.y) <= pool.radius + 14) {
-        s.flameBuff = Math.max(s.flameBuff, 3.6);
+        s.flameBuff = Math.max(s.flameBuff, 3.8);
         triggerOilChainDetonation(s.x, s.y);
         break;
       }
     }
 
-    // Zhou Yu Flame Trail drops burning mini patches
-    if (g.special === 'flame_trail' && Math.random() < dt * 3.5) {
+    // Zhou Yu Flame Trail
+    if (g.special === 'flame_trail' && Math.random() < dt * 3.0) {
       for (const e of state.enemies) {
         if (!e.dead && dist(e.x, e.y, s.x, s.y) < 48) {
-          damageEnemy(e, 26 * dmgMult, { source: 'burn', color: '#ff9038' });
+          damageEnemy(e, 24 * dmgMult, { source: 'burn', color: '#ff9038' });
         }
       }
-      spawnParticles(s.x, s.y, '#ff8026', 3, 45, 3.5);
+      spawnParticles(s.x, s.y + 8, '#ff8026', 3, 42, 3.4);
     }
 
-    // General Cleave Attack
+    // General Cleave Attack with martial slash arc & brief weight slowdown
     s.attackCd -= dt;
     if (s.attackCd <= 0) {
       let hitAny = false;
+      let swingAngle = s.facing;
       const slashDmg = g.baseDamage * dmgMult * (s.flameBuff > 0 ? 1.45 : 1);
       for (const e of state.enemies) {
         if (e.dead) continue;
         if (dist(s.x, s.y, e.x, e.y) <= g.cleaveRadius + e.radius) {
+          if (!hitAny) swingAngle = Math.atan2(e.y - s.y, e.x - s.x);
           hitAny = true;
           damageEnemy(e, slashDmg, {
             source: 'sally',
-            knockback: g.special === 'roar_knockback' ? 28 : 14,
+            knockback: g.special === 'roar_knockback' ? 28 : 15,
             stun: g.special === 'roar_knockback' ? 0.55 : 0,
             color: s.flameBuff > 0 ? '#ff9938' : '#fff3b8',
           });
         }
       }
       if (hitAny) {
-        s.attackCd = g.special === 'pierce_dash' ? 0.28 : 0.36;
+        s.attackCd = g.special === 'pierce_dash' ? 0.34 : 0.42;
+        s.swingAnim = 0.22;
+        s.swingSlowTimer = 0.16; // Brief grounded brace on weapon strike!
         sfx.slash();
-        addShockwave(s.x, s.y, g.cleaveRadius, s.flameBuff > 0 ? '#ff8b33' : g.accent, 3, 0.18);
+        addSlashArc(
+          s.x,
+          s.y,
+          swingAngle,
+          g.cleaveRadius * 0.85,
+          s.flameBuff > 0 ? '#ff8e2b' : '#ffe580',
+          2.1,
+          8
+        );
       }
     }
 
-    // Upgraded Whirlwind Slash (无双旋风)
+    // Whirlwind Slash (无双旋风)
     const whirlLv = getSallyStacks('sally_whirl');
     if (whirlLv > 0) {
       s.whirlCd -= dt;
       if (s.whirlCd <= 0) {
-        s.whirlCd = Math.max(0.85, 1.45 - whirlLv * 0.18);
-        const wRad = 86 + whirlLv * 18;
-        addShockwave(s.x, s.y, wRad, '#ffcf54', 5, 0.28);
+        s.whirlCd = Math.max(0.95, 1.55 - whirlLv * 0.18);
+        const wRad = 84 + whirlLv * 18;
+        s.swingAnim = 0.24;
+        addSlashArc(s.x, s.y, s.facing, wRad * 0.85, '#ffcf54', Math.PI * 1.8, 10);
+        addShockwave(s.x, s.y, wRad, '#ffcf54', 4, 0.28);
         sfx.slash();
         for (const e of state.enemies) {
           if (!e.dead && dist(s.x, s.y, e.x, e.y) <= wRad + e.radius) {
@@ -1076,29 +1127,36 @@ function updateSally(dt) {
       }
     }
 
-    updateRetinuePositions(dt, dmgMult);
+    updateRetinuePositions(dt, dmgMult, false);
 
     if (s.phaseTimer <= 0) {
       s.status = 'retreat';
       sfx.retreatGong();
-      addFloatText(s.x, s.y - 24, '🎺 鸣金收兵！', '#ffe078', 15, -42);
+      addFloatText(s.x, s.y - 26, '🎺 鸣金收兵！', '#ffe078', 15, -40);
     }
     return;
   }
 
+  // Phase 3: Orderly Swift Cavalry Pullback (not bullet teleport!)
   if (s.status === 'retreat') {
     const gx = viewW / 2;
     const gy = wallY + 12;
     const dx = gx - s.x;
     const dy = gy - s.y;
     const d = Math.hypot(dx, dy);
-    const retreatSpd = g.speed * 1.85;
-    if (d <= retreatSpd * dt + 10) {
+    const retreatSpd = g.speed * 1.32;
+
+    if (d <= 16) {
       completeSallyTriumph();
     } else {
-      s.x += (dx / d) * retreatSpd * dt;
-      s.y += (dy / d) * retreatSpd * dt;
-      s.facing = Math.atan2(dy, dx);
+      const desiredVx = (dx / d) * retreatSpd;
+      const desiredVy = (dy / d) * retreatSpd;
+      const steer = Math.min(1, dt * 6.5);
+      s.vx += (desiredVx - s.vx) * steer;
+      s.vy += (desiredVy - s.vy) * steer;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.facing = Math.atan2(s.vy, s.vx);
       updateRetinuePositions(dt, dmgMult, true);
     }
   }
@@ -1106,25 +1164,47 @@ function updateSally(dt) {
 
 function updateRetinuePositions(dt, dmgMult, retreating = false) {
   const s = state.sally;
-  const spd = state.general.speed * (retreating ? 1.9 : 1.05);
-  for (const r of s.retinue) {
-    r.phase += dt * 10;
+  const maxSpd = state.general.speed * (retreating ? 1.38 : 1.02);
+
+  for (let i = 0; i < s.retinue.length; i++) {
+    const r = s.retinue[i];
+    if (r.swingAnim > 0) r.swingAnim = Math.max(0, r.swingAnim - dt);
+
     const tx = clamp(s.x + r.offsetX, 18, viewW - 18);
-    const ty = clamp(s.y + r.offsetY, 24, wallY + (retreating ? 14 : -10));
-    const dx = tx - r.x;
-    const dy = ty - r.y;
-    const d = Math.hypot(dx, dy);
-    if (d > 4) {
-      r.x += (dx / d) * Math.min(d, spd * dt);
-      r.y += (dy / d) * Math.min(d, spd * dt);
+    const ty = clamp(s.y + r.offsetY, 26, wallY + (retreating ? 14 : -14));
+    let dx = tx - r.x;
+    let dy = ty - r.y;
+
+    // Gentle separation from fellow riders so formation feels alive & physical
+    for (let j = 0; j < s.retinue.length; j++) {
+      if (i === j) continue;
+      const o = s.retinue[j];
+      const sepD = dist(r.x, r.y, o.x, o.y);
+      if (sepD > 0.1 && sepD < 20) {
+        dx += ((r.x - o.x) / sepD) * 24;
+        dy += ((r.y - o.y) / sepD) * 24;
+      }
     }
+
+    const d = Math.hypot(dx, dy);
+    const desiredVx = d > 5 ? (dx / d) * Math.min(maxSpd, d * 4.5) : 0;
+    const desiredVy = d > 5 ? (dy / d) * Math.min(maxSpd, d * 4.5) : 0;
+    const steer = Math.min(1, dt * 5.2);
+    r.vx = (r.vx || 0) + (desiredVx - (r.vx || 0)) * steer;
+    r.vy = (r.vy || 0) + (desiredVy - (r.vy || 0)) * steer;
+    r.x += r.vx * dt;
+    r.y += r.vy * dt;
+
+    const rSpd = Math.hypot(r.vx, r.vy);
+    r.phase += dt * (4 + rSpd * 0.09);
 
     if (!retreating) {
       r.attackCd -= dt;
       if (r.attackCd <= 0) {
         for (const e of state.enemies) {
           if (!e.dead && dist(r.x, r.y, e.x, e.y) <= 28 + e.radius) {
-            r.attackCd = 0.52;
+            r.attackCd = 0.56;
+            r.swingAnim = 0.18;
             damageEnemy(e, 18 * dmgMult, {
               source: 'sally',
               knockback: 8,
@@ -1144,14 +1224,16 @@ function completeSallyTriumph() {
   const kills = s.tripKills;
 
   s.status = 'cooling';
+  s.maxCd = getSallyMaxCd();
   s.cd = s.maxCd;
+  s.vx = 0;
+  s.vy = 0;
   s.retinue = [];
   s.trail = [];
 
   sfx.triumph();
-  addShockwave(viewW / 2, wallY, 90, '#ffd86b', 4, 0.35);
+  addShockwave(viewW / 2, wallY, 85, '#ffd86b', 4, 0.35);
 
-  // Wall heal & bonus loot from 满载而归
   let healed = 0;
   let bonusChests = 0;
   const greedStacks = getSallyStacks('sally_greed');
@@ -1159,7 +1241,7 @@ function completeSallyTriumph() {
     healed = state.maxWallHp * 0.12 * greedStacks;
     state.wallHp = Math.min(state.maxWallHp, state.wallHp + healed);
     for (let i = 0; i < chests; i++) {
-      if (Math.random() < 0.45 * greedStacks) bonusChests += 1;
+      if (Math.random() < 0.4 * greedStacks) bonusChests += 1;
     }
   }
 
@@ -1186,8 +1268,8 @@ function queueUpgrade(sourceLabel, isChest = false) {
 function buildUpgradeChoices(isChest = false) {
   const pool = [];
   const hasEmptySlot = state.slots.some((s) => s === null);
+  const arrowSlot = getSlotById('arrows');
 
-  // 1. Siege skills (unlock new or level up existing)
   for (const key of Object.keys(SIEGE_SKILLS)) {
     const def = SIEGE_SKILLS[key];
     const slot = getSlotById(key);
@@ -1196,16 +1278,18 @@ function buildUpgradeChoices(isChest = false) {
         kind: 'siege_new',
         id: key,
         icon: def.icon,
-        title: `部署【${def.name}】`,
+        title: `架设【${def.name}】`,
         tag: '新器械',
         tagClass: 'siege',
         desc: def.levelDesc[0],
         syn: def.synergyDesc,
-        weight: 2.2,
+        weight: state.level <= 2 ? 1.85 : 2.1,
       });
     } else if (slot && slot.level < def.maxLevel) {
       const nextLv = slot.level + 1;
       const isEvo = nextLv === def.maxLevel;
+      // Give Lv.1 -> Lv.2 arrows (1 arrow -> 2 arrows!) high priority early for huge flow payoff!
+      const earlyArrowBoost = key === 'arrows' && slot.level === 1 ? 3.2 : 1.7;
       pool.push({
         kind: 'siege_up',
         id: key,
@@ -1215,12 +1299,11 @@ function buildUpgradeChoices(isChest = false) {
         tagClass: isEvo ? 'evo' : 'siege',
         desc: def.levelDesc[nextLv - 1],
         syn: def.synergyDesc,
-        weight: isEvo ? (isChest ? 3.5 : 2.2) : 1.6,
+        weight: isEvo ? (isChest ? 3.6 : 2.3) : earlyArrowBoost,
       });
     }
   }
 
-  // 2. Sally upgrades
   for (const su of SALLY_UPGRADES) {
     const stacks = getSallyStacks(su.id);
     if (stacks < su.maxStacks) {
@@ -1233,12 +1316,11 @@ function buildUpgradeChoices(isChest = false) {
         tagClass: 'sally',
         desc: su.desc,
         syn: su.synergyDesc,
-        weight: isChest ? 1.8 : 1.15,
+        weight: isChest ? 1.85 : 1.1,
       });
     }
   }
 
-  // Fallback if maxed
   if (pool.length === 0) {
     pool.push(
       {
@@ -1266,9 +1348,14 @@ function buildUpgradeChoices(isChest = false) {
     );
   }
 
-  // Weighted sample up to 3 distinct items
+  // Guarantee Lv.1->Lv.2 arrows shows up on the very first upgrade so player feels the 1->2 jump option!
   const chosen = [];
   const temp = [...pool];
+  if (arrowSlot && arrowSlot.level === 1 && state.level === 2) {
+    const idx = temp.findIndex((i) => i.kind === 'siege_up' && i.id === 'arrows');
+    if (idx !== -1) chosen.push(temp.splice(idx, 1)[0]);
+  }
+
   while (chosen.length < 3 && temp.length > 0) {
     const totalW = temp.reduce((sum, item) => sum + item.weight, 0);
     let r = Math.random() * totalW;
@@ -1294,6 +1381,7 @@ function openNextUpgradeModal() {
 
   const next = state.upgradeQueue[0];
   state.mode = 'upgrade';
+  state.upgradeOpenAt = performance.now();
   state.currentChoices = buildUpgradeChoices(next.isChest);
   sfx.levelUp();
 
@@ -1330,7 +1418,11 @@ function renderUpgradeCards() {
         <div class="upgrade-syn">${opt.syn}</div>
       </div>
     `;
-    btn.addEventListener('click', () => applyUpgradeChoice(idx));
+    btn.addEventListener('click', () => {
+      // 300ms anti-misclick grace window
+      if (performance.now() - state.upgradeOpenAt < 300) return;
+      applyUpgradeChoice(idx);
+    });
     dom.upgradeCards.appendChild(btn);
   });
 }
@@ -1342,13 +1434,13 @@ function applyUpgradeChoice(idx) {
   if (opt.kind === 'siege_new') {
     const emptyIdx = state.slots.findIndex((s) => s === null);
     if (emptyIdx !== -1) {
-      state.slots[emptyIdx] = { id: opt.id, level: 1, cd: 0.25, maxCd: 1, fireFlash: 0 };
+      state.slots[emptyIdx] = { id: opt.id, level: 1, cd: 0.35, maxCd: 1, fireFlash: 0 };
     }
   } else if (opt.kind === 'siege_up') {
     const slot = getSlotById(opt.id);
     if (slot) {
       slot.level = Math.min(SIEGE_SKILLS[opt.id].maxLevel, slot.level + 1);
-      slot.cd = Math.min(slot.cd, 0.2);
+      slot.cd = Math.min(slot.cd, 0.25);
     }
   } else if (opt.kind === 'sally_up') {
     state.sallyUpgrades[opt.id] = (state.sallyUpgrades[opt.id] || 0) + 1;
@@ -1387,7 +1479,6 @@ function updateSimulation(dt) {
     if (state.triumphTimer <= 0) dom.triumphToast.classList.add('hidden');
   }
 
-  // Trigger scripted timeline milestones
   while (
     state.timelineIdx < STAGE_TIMELINE.length &&
     state.time >= STAGE_TIMELINE[state.timelineIdx].time
@@ -1395,7 +1486,7 @@ function updateSimulation(dt) {
     const ev = STAGE_TIMELINE[state.timelineIdx];
     state.timelineIdx++;
     if (ev.phase) state.phaseLabel = ev.phase;
-    if (ev.alert) showAlert(ev.alert, ev.urgent, ev.urgent ? 4.8 : 3.5);
+    if (ev.alert) showAlert(ev.alert, ev.urgent, ev.urgent ? 4.8 : 3.6);
     if (ev.spawn) {
       for (const grp of ev.spawn) {
         for (let i = 0; i < grp.count; i++) {
@@ -1405,18 +1496,24 @@ function updateSimulation(dt) {
     }
   }
 
-  // Continuous ambient enemy trickle
+  // Paced ambient enemy stream: calm & tense early, roaring horde late
   state.spawnTimer -= dt;
   if (state.spawnTimer <= 0) {
     const progress = clamp(state.time / STAGE_DURATION, 0, 1);
-    state.spawnTimer = Math.max(0.45, 1.35 - progress * 0.85);
-    const batch = progress < 0.2 ? 1 : progress < 0.6 ? 2 : 3;
-    for (let i = 0; i < batch; i++) {
-      const r = Math.random();
-      if (state.time > 90 && r < 0.14) spawnEnemy('climber');
-      else if (state.time > 32 && r < 0.34) spawnEnemy('shield');
-      else if (state.time > 50 && r < 0.48) spawnEnemy('climber');
-      else spawnEnemy('footman');
+    if (state.time < 22) {
+      // Measured early trickle matched to slow 1-arrow bow
+      state.spawnTimer = 2.05;
+      spawnEnemy('footman');
+    } else {
+      state.spawnTimer = Math.max(0.55, 1.65 - progress * 1.05);
+      const batch = progress < 0.35 ? 1 : progress < 0.72 ? 2 : 3;
+      for (let i = 0; i < batch; i++) {
+        const r = Math.random();
+        if (state.time > 95 && r < 0.16) spawnEnemy('climber');
+        else if (state.time > 38 && r < 0.34) spawnEnemy('shield');
+        else if (state.time > 60 && r < 0.48) spawnEnemy('climber');
+        else spawnEnemy('footman');
+      }
     }
   }
 
@@ -1427,14 +1524,12 @@ function updateSimulation(dt) {
   updateChests(dt);
   updateEffects(dt);
 
-  // Victory fallback if survived full 3:00 and boss is dead
-  if (state.time >= STAGE_DURATION + 35 && (!state.bossRef || state.bossRef.dead)) {
+  if (state.time >= STAGE_DURATION + 40 && (!state.bossRef || state.bossRef.dead)) {
     endBattle(true);
   }
 }
 
 function updateProjectiles(dt) {
-  // Arrows
   for (let i = state.arrows.length - 1; i >= 0; i--) {
     const a = state.arrows[i];
     a.x += a.vx * dt;
@@ -1447,6 +1542,10 @@ function updateProjectiles(dt) {
         if (e.dead || a.hitIds.has(e.uid)) continue;
         if (dist(a.x, a.y, e.x, e.y) <= e.radius + 7) {
           a.hitIds.add(e.uid);
+          const ang = Math.atan2(a.vy, a.vx);
+          if (state.stuckArrows.length < 28) {
+            state.stuckArrows.push({ x: a.x, y: a.y, ang, life: 1.5 });
+          }
           damageEnemy(e, a.dmg, {
             source: 'arrow',
             arrowMark: true,
@@ -1464,16 +1563,22 @@ function updateProjectiles(dt) {
     if (remove) state.arrows.splice(i, 1);
   }
 
-  // Rolling Logs
   for (let i = state.logs.length - 1; i >= 0; i--) {
     const lg = state.logs[i];
     lg.y += lg.vy * dt;
     lg.rot += dt * 10;
     lg.life -= dt;
 
+    if (Math.random() < dt * 10) {
+      spawnParticles(lg.x + rand(-lg.width * 0.35, lg.width * 0.35), lg.y + 8, '#b89b6d', 1, 30, 3);
+    }
+
     for (const e of state.enemies) {
       if (e.dead || lg.hitIds.has(e.uid)) continue;
-      if (Math.abs(e.x - lg.x) <= lg.width / 2 + e.radius && Math.abs(e.y - lg.y) <= 18 + e.radius) {
+      if (
+        Math.abs(e.x - lg.x) <= lg.width / 2 + e.radius &&
+        Math.abs(e.y - lg.y) <= 18 + e.radius
+      ) {
         lg.hitIds.add(e.uid);
         damageEnemy(e, lg.dmg, {
           source: 'log',
@@ -1491,7 +1596,6 @@ function updateProjectiles(dt) {
     if (lg.life <= 0 || lg.y < -40) state.logs.splice(i, 1);
   }
 
-  // Flying Oil Jars
   for (let i = state.oilJars.length - 1; i >= 0; i--) {
     const j = state.oilJars[i];
     j.t += dt;
@@ -1520,16 +1624,15 @@ function updateProjectiles(dt) {
     }
   }
 
-  // Burning Oil Pools
   for (let i = state.oilPools.length - 1; i >= 0; i--) {
     const p = state.oilPools[i];
     p.life -= dt;
     p.tickCd -= dt;
     if (p.tickCd <= 0) {
-      p.tickCd = 0.35;
+      p.tickCd = 0.36;
       for (const e of state.enemies) {
         if (!e.dead && dist(e.x, e.y, p.x, p.y) <= p.radius + e.radius * 0.5) {
-          damageEnemy(e, p.dps * 0.35, {
+          damageEnemy(e, p.dps * 0.36, {
             source: 'burn',
             slow: 0.5,
             color: '#ff9a42',
@@ -1540,7 +1643,6 @@ function updateProjectiles(dt) {
     if (p.life <= 0) state.oilPools.splice(i, 1);
   }
 
-  // Catapult Boulders
   for (let i = state.boulders.length - 1; i >= 0; i--) {
     const b = state.boulders[i];
     b.t += dt;
@@ -1549,7 +1651,7 @@ function updateProjectiles(dt) {
       sfx.catapultBoom();
       state.shake = Math.max(state.shake, b.evolved ? 8 : 5);
       addShockwave(b.tx, b.ty, b.radius, b.evolved ? '#ff6a26' : '#e6c387', 5, 0.35);
-      spawnParticles(b.tx, b.ty, '#a38968', 16, 125, 4.5);
+      spawnParticles(b.tx, b.ty, '#8c7a63', 14, 125, 4.5, 'rect');
       state.craters.push({ x: b.tx, y: b.ty, r: b.radius * 0.55, life: 4.5, molten: b.evolved });
 
       for (const e of state.enemies) {
@@ -1565,12 +1667,11 @@ function updateProjectiles(dt) {
         }
       }
 
-      // Lv.3+ splitting shrapnel
       if (b.shrapnel) {
         for (let k = 0; k < 3; k++) {
           const ang = (k / 3) * Math.PI * 2 + rand(-0.3, 0.3);
           const sx = clamp(b.tx + Math.cos(ang) * 58, 28, viewW - 28);
-          const sy = clamp(b.ty + Math.sin(ang) * 58, 36, wallY - 36);
+          const sy = clamp(b.ty + Math.sin(ang) * 58, 36, wallY - 40);
           addShockwave(sx, sy, 32, '#e6b873', 2.5, 0.22);
           for (const e of state.enemies) {
             if (!e.dead && dist(e.x, e.y, sx, sy) <= 34 + e.radius) {
@@ -1591,7 +1692,7 @@ function updateEnemies(dt) {
       continue;
     }
 
-    e.wobblePhase += dt * 7;
+    e.wobblePhase += dt * 7.2;
     if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
     if (e.arrowMark > 0) e.arrowMark = Math.max(0, e.arrowMark - dt);
     if (e.stunTimer > 0) e.stunTimer = Math.max(0, e.stunTimer - dt);
@@ -1605,8 +1706,8 @@ function updateEnemies(dt) {
     if (e.isSupply) {
       e.x += e.vx * spdFactor * dt;
       e.y += e.vy * spdFactor * dt;
-      // Escaped off screen
-      if (e.x < -40 || e.x > viewW + 40) {
+      if (e.x < -44 || e.x > viewW + 44) {
+        if (state.focusTarget === e) state.focusTarget = null;
         state.enemies.splice(i, 1);
       }
       continue;
@@ -1616,7 +1717,6 @@ function updateEnemies(dt) {
       if (e.y < e.stopY) {
         e.y += e.baseSpeed * spdFactor * dt;
       } else {
-        // Beat war drum to heal & boost nearby allies!
         e.drumPulseCd -= dt;
         if (e.drumPulseCd <= 0) {
           e.drumPulseCd = 2.8;
@@ -1631,21 +1731,19 @@ function updateEnemies(dt) {
       continue;
     }
 
-    // Standard marching toward city wall
-    const stopLine = wallY - e.radius - 4;
+    // Stop right in front of moat / wall edge
+    const stopLine = wallY - e.radius - 16;
     if (e.y < stopLine) {
       e.y = Math.min(stopLine, e.y + e.baseSpeed * spdFactor * dt);
-      // Mild horizontal drift toward center gate when close
-      const gatePull = (viewW / 2 - e.x) * 0.08 * dt;
-      e.x = clamp(e.x + gatePull, 20, viewW - 20);
+      const gatePull = (viewW / 2 - e.x) * 0.07 * dt;
+      e.x = clamp(e.x + gatePull, 24, viewW - 24);
     } else {
-      // Attacking our city wall!
       const wallDmg = e.wallDps * dt;
       state.wallHp = Math.max(0, state.wallHp - wallDmg);
       state.wallFlash = Math.max(state.wallFlash, 0.28);
       if (Math.random() < dt * 2.5) {
         sfx.wallHit();
-        spawnParticles(e.x, wallY - 2, '#d5ba92', 3, 50, 2.5);
+        spawnParticles(e.x, wallY - 8, '#d5ba92', 3, 45, 2.5, 'rect');
       }
       if (state.wallHp <= 0) {
         endBattle(false);
@@ -1667,6 +1765,16 @@ function updateChests(dt) {
 }
 
 function updateEffects(dt) {
+  for (let i = state.stuckArrows.length - 1; i >= 0; i--) {
+    state.stuckArrows[i].life -= dt;
+    if (state.stuckArrows[i].life <= 0) state.stuckArrows.splice(i, 1);
+  }
+
+  for (let i = state.slashes.length - 1; i >= 0; i--) {
+    state.slashes[i].life -= dt;
+    if (state.slashes[i].life <= 0) state.slashes.splice(i, 1);
+  }
+
   for (let i = state.craters.length - 1; i >= 0; i--) {
     const c = state.craters[i];
     c.life -= dt;
@@ -1684,8 +1792,8 @@ function updateEffects(dt) {
     const p = state.particles[i];
     p.x += p.vx * dt;
     p.y += p.vy * dt;
-    p.vx *= 0.94;
-    p.vy *= 0.94;
+    p.vx *= 0.93;
+    p.vy *= 0.93;
     p.life -= dt;
     if (p.life <= 0) state.particles.splice(i, 1);
   }
@@ -1716,7 +1824,7 @@ function endBattle(victory) {
   dom.resultTitle.textContent = victory ? '大破敌军！' : '城防失守';
   dom.resultSubtitle.textContent = victory
     ? `${state.general.name}率精锐屡次破阵凯旋，孤城巍然屹立！`
-    : `坚守至 ${formatTime(state.time)}，再试一次调整肉鸽搭配或抓紧出军时机！`;
+    : `坚守至 ${formatTime(state.time)}，再试一次调整肉鸽搭配或把握出军时机！`;
 
   dom.resultStats.innerHTML = `
     <div class="stat-box"><span>坚守时长</span><strong>${formatTime(state.time)}</strong></div>
@@ -1738,614 +1846,6 @@ function endBattle(victory) {
   dom.modalResult.classList.remove('hidden');
 }
 
-// ================= Canvas 2D Tactile Renderer =================
-
-function renderBattlefield() {
-  ctx.save();
-
-  if (state && state.shake > 0.2) {
-    ctx.translate(rand(-state.shake, state.shake), rand(-state.shake, state.shake));
-  }
-
-  // 1. Sunlit Sandstone Terrain
-  const groundGrad = ctx.createLinearGradient(0, 0, 0, wallY);
-  groundGrad.addColorStop(0, '#c8ae82');
-  groundGrad.addColorStop(0.55, '#dcc599');
-  groundGrad.addColorStop(1, '#cfb486');
-  ctx.fillStyle = groundGrad;
-  ctx.fillRect(0, 0, viewW, viewH);
-
-  // Subtle central siege road leading to gate
-  const roadW = viewW * 0.42;
-  const roadX = (viewW - roadW) / 2;
-  ctx.fillStyle = 'rgba(154, 121, 74, 0.24)';
-  ctx.fillRect(roadX, 0, roadW, wallY);
-
-  // Road wheel tracks
-  ctx.strokeStyle = 'rgba(128, 96, 54, 0.2)';
-  ctx.lineWidth = 3;
-  ctx.setLineDash([14, 12]);
-  ctx.beginPath();
-  ctx.moveTo(viewW / 2 - roadW * 0.26, 0);
-  ctx.lineTo(viewW / 2 - roadW * 0.26, wallY - 12);
-  ctx.moveTo(viewW / 2 + roadW * 0.26, 0);
-  ctx.lineTo(viewW / 2 + roadW * 0.26, wallY - 12);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  // Embankment foliage & stones on edges
-  for (const prop of terrainProps) {
-    if (prop.kind === 'pine') {
-      ctx.fillStyle = 'rgba(42, 30, 18, 0.22)';
-      ctx.beginPath();
-      ctx.ellipse(prop.x + 3, prop.y + 4, prop.size, prop.size * 0.6, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#4c6d45';
-      ctx.beginPath();
-      ctx.arc(prop.x, prop.y, prop.size, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#688c5c';
-      ctx.beginPath();
-      ctx.arc(prop.x - 2, prop.y - 2, prop.size * 0.58, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.fillStyle = '#a48d6b';
-      ctx.beginPath();
-      ctx.ellipse(prop.x, prop.y, prop.size * 0.9, prop.size * 0.55, 0.3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  if (!state) {
-    drawCityWall(0, 0);
-    ctx.restore();
-    return;
-  }
-
-  // 2. Craters & Oil Pools (Ground layer)
-  for (const c of state.craters) {
-    const alpha = clamp(c.life / 4.5, 0, 1);
-    ctx.fillStyle = c.molten
-      ? `rgba(210, 74, 24, ${alpha * 0.5})`
-      : `rgba(76, 56, 36, ${alpha * 0.38})`;
-    ctx.beginPath();
-    ctx.ellipse(c.x, c.y, c.r, c.r * 0.72, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const now = performance.now() / 1000;
-  for (const p of state.oilPools) {
-    const alpha = clamp(p.life / 1.2, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = 'rgba(42, 24, 14, 0.65)';
-    ctx.beginPath();
-    ctx.ellipse(p.x, p.y, p.radius, p.radius * 0.78, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Animated flame rim
-    const flameGrad = ctx.createRadialGradient(p.x, p.y, p.radius * 0.15, p.x, p.y, p.radius);
-    flameGrad.addColorStop(0, 'rgba(255, 200, 72, 0.72)');
-    flameGrad.addColorStop(0.55, 'rgba(235, 92, 24, 0.58)');
-    flameGrad.addColorStop(1, 'rgba(180, 38, 14, 0)');
-    ctx.fillStyle = flameGrad;
-    ctx.beginPath();
-    ctx.ellipse(
-      p.x,
-      p.y,
-      p.radius * (0.95 + Math.sin(now * 14 + p.x) * 0.06),
-      p.radius * 0.78,
-      0,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // 3. Catapult Landing Telegraphs
-  for (const b of state.boulders) {
-    const ratio = clamp(b.t / b.flight, 0, 1);
-    ctx.strokeStyle = `rgba(196, 46, 32, ${0.35 + ratio * 0.5})`;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.ellipse(b.tx, b.ty, b.radius * ratio, b.radius * 0.75 * ratio, 0, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  // 4. Treasure Chests (high-contrast glowing gold)
-  for (const ch of state.chests) {
-    drawChest(ch, now);
-  }
-
-  // 5. Rolling Logs
-  for (const lg of state.logs) {
-    drawLog(lg);
-  }
-
-  // 6. Enemies (sorted by y for clean depth overlap)
-  const sortedEnemies = [...state.enemies].sort((a, b) => a.y - b.y);
-  for (const e of sortedEnemies) {
-    drawEnemy(e);
-  }
-
-  // 7. Sally Forth General & Elite Retinue
-  if (state.sally.status === 'burst' || state.sally.status === 'active' || state.sally.status === 'retreat') {
-    drawSallyForce(now);
-  }
-
-  // 8. City Wall & Fortress Gate
-  drawCityWall(state.gateOpen, state.wallFlash);
-
-  // 9. Airborne Projectiles (Arrows, Oil Jars, Boulders)
-  for (const a of state.arrows) {
-    drawArrow(a);
-  }
-  for (const j of state.oilJars) {
-    const t = clamp(j.t / j.flight, 0, 1);
-    const arc = Math.sin(t * Math.PI) * 58;
-    const x = j.sx + (j.tx - j.sx) * t;
-    const y = j.sy + (j.ty - j.sy) * t - arc;
-    ctx.fillStyle = '#5c2d16';
-    ctx.beginPath();
-    ctx.arc(x, y, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#ff9933';
-    ctx.beginPath();
-    ctx.arc(x, y - 5, 3.5, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (const b of state.boulders) {
-    const t = clamp(b.t / b.flight, 0, 1);
-    const arc = Math.sin(t * Math.PI) * 115;
-    const x = b.sx + (b.tx - b.sx) * t;
-    const y = b.sy + (b.ty - b.sy) * t - arc;
-    const sz = 10 + Math.sin(t * Math.PI) * 7;
-    ctx.fillStyle = b.evolved ? '#b33418' : '#635648';
-    ctx.beginPath();
-    ctx.arc(x, y, sz, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = b.evolved ? '#ffae3d' : '#968775';
-    ctx.beginPath();
-    ctx.arc(x - sz * 0.28, y - sz * 0.28, sz * 0.42, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 10. Shockwaves, Particles & Floating Combat Text
-  for (const sw of state.shockwaves) {
-    const alpha = clamp(sw.life / sw.maxLife, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.strokeStyle = sw.color;
-    ctx.lineWidth = sw.lineWidth;
-    ctx.beginPath();
-    ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  for (const p of state.particles) {
-    const alpha = clamp(p.life / p.maxLife, 0, 1);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  for (const ft of state.floatTexts) {
-    const alpha = clamp(ft.life / (ft.maxLife * 0.65), 0, 1);
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.font = `900 ${ft.size}px "Noto Sans SC", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(26, 15, 8, 0.85)';
-    ctx.strokeText(ft.text, ft.x, ft.y);
-    ctx.fillStyle = ft.color;
-    ctx.fillText(ft.text, ft.x, ft.y);
-    ctx.restore();
-  }
-
-  ctx.restore();
-}
-
-function drawCityWall(gateOpen, wallFlash) {
-  const wallH = viewH - wallY;
-  const gateW = 72;
-  const gateLeft = viewW / 2 - gateW / 2;
-
-  // Ground shadow directly above wall
-  ctx.fillStyle = 'rgba(38, 25, 14, 0.24)';
-  ctx.fillRect(0, wallY - 7, viewW, 9);
-
-  // Main stone battlement wall
-  const stoneGrad = ctx.createLinearGradient(0, wallY, 0, viewH);
-  stoneGrad.addColorStop(0, wallFlash > 0 ? '#a85a47' : '#857867');
-  stoneGrad.addColorStop(0.3, '#695d4f');
-  stoneGrad.addColorStop(1, '#43392e');
-  ctx.fillStyle = stoneGrad;
-  ctx.fillRect(0, wallY, viewW, wallH);
-
-  // Crenellations (垛口)
-  const merlonW = 22;
-  const gapW = 12;
-  ctx.fillStyle = '#9a8c79';
-  for (let x = 6; x < viewW - 6; x += merlonW + gapW) {
-    if (x + merlonW > gateLeft - 6 && x < gateLeft + gateW + 6) continue;
-    ctx.fillRect(x, wallY - 6, merlonW, 10);
-    ctx.fillStyle = '#5c5043';
-    ctx.fillRect(x, wallY + 3, merlonW, 2);
-    ctx.fillStyle = '#9a8c79';
-  }
-
-  // Side Watchtowers with crimson war banners
-  for (const tx of [24, viewW - 24]) {
-    ctx.fillStyle = '#5c4e41';
-    ctx.fillRect(tx - 18, wallY - 12, 36, 38);
-    ctx.fillStyle = '#7e6c5a';
-    ctx.fillRect(tx - 20, wallY - 14, 40, 8);
-    // Banner flag
-    const wave = Math.sin(performance.now() / 220 + tx) * 3;
-    ctx.fillStyle = '#c42b23';
-    ctx.beginPath();
-    ctx.moveTo(tx, wallY - 30);
-    ctx.lineTo(tx + 16, wallY - 26 + wave);
-    ctx.lineTo(tx, wallY - 18);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = '#e5bd67';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(tx, wallY - 32);
-    ctx.lineTo(tx, wallY - 10);
-    ctx.stroke();
-  }
-
-  // Central Gate Arch & Swinging Timber Doors
-  ctx.fillStyle = '#251911';
-  ctx.fillRect(gateLeft, wallY - 4, gateW, 44);
-
-  // Arch stone border
-  ctx.strokeStyle = '#b49f83';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(gateLeft - 2, wallY - 4, gateW + 4, 44);
-
-  // Left & right doors swing outward/inward based on gateOpen
-  const doorW = (gateW / 2) * (1 - gateOpen * 0.85);
-  ctx.fillStyle = '#6c3c1d';
-  ctx.fillRect(gateLeft + 2, wallY, doorW - 2, 38);
-  ctx.fillRect(gateLeft + gateW - doorW, wallY, doorW - 2, 38);
-
-  // Brass door studs
-  if (doorW > 12) {
-    ctx.fillStyle = '#e2b150';
-    for (let dy = 10; dy <= 30; dy += 10) {
-      ctx.beginPath();
-      ctx.arc(gateLeft + doorW * 0.55, wallY + dy, 2.2, 0, Math.PI * 2);
-      ctx.arc(gateLeft + gateW - doorW * 0.55, wallY + dy, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-
-function drawEnemy(e) {
-  const bob = Math.sin(e.wobblePhase) * 1.8;
-  ctx.save();
-  ctx.translate(e.x, e.y + bob);
-
-  // Ground shadow
-  ctx.fillStyle = 'rgba(30, 18, 10, 0.28)';
-  ctx.beginPath();
-  ctx.ellipse(0, e.radius * 0.72, e.radius * 0.92, e.radius * 0.48, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  if (e.isSupply) {
-    // Golden Supply Wagon
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#8f581e';
-    ctx.fillRect(-18, -11, 36, 22);
-    ctx.fillStyle = '#f2c14e';
-    ctx.fillRect(-13, -8, 26, 12);
-    ctx.strokeStyle = '#3b2410';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(-18, -11, 36, 22);
-    // Wheels
-    ctx.fillStyle = '#2d1c0f';
-    ctx.fillRect(-15, 9, 8, 5);
-    ctx.fillRect(7, 9, 8, 5);
-    ctx.font = 'bold 11px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#fff5d1';
-    ctx.fillText('粮', 0, 2);
-  } else if (e.isDrum) {
-    // War Drum Cart
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : '#7a1f1c';
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f5dfb3';
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius * 0.65, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.font = 'bold 12px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#7a1f1c';
-    ctx.fillText('鼓', 0, 4);
-  } else if (e.isWoodSiege) {
-    // Battering Ram or Heavy Boss Chariot
-    const w = e.radius * 1.6;
-    const h = e.radius * 1.85;
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
-    ctx.fillRect(-w / 2, -h / 2, w, h);
-    ctx.strokeStyle = e.helmet;
-    ctx.lineWidth = e.isBoss ? 3.5 : 2.5;
-    ctx.strokeRect(-w / 2, -h / 2, w, h);
-    // Front ram head
-    ctx.fillStyle = e.helmet;
-    ctx.beginPath();
-    ctx.moveTo(-10, h / 2 - 2);
-    ctx.lineTo(10, h / 2 - 2);
-    ctx.lineTo(0, h / 2 + 12);
-    ctx.closePath();
-    ctx.fill();
-    ctx.font = `900 ${e.isBoss ? 15 : 11}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#fff4d4';
-    ctx.fillText(e.isBoss ? '帅' : '冲', 0, 4);
-  } else {
-    // Chibi Infantry / Shield / Climber
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.color;
-    ctx.beginPath();
-    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Helmet cap
-    ctx.fillStyle = e.hitFlash > 0 ? '#ffffff' : e.helmet;
-    ctx.beginPath();
-    ctx.arc(0, -e.radius * 0.25, e.radius * 0.68, Math.PI, Math.PI * 2);
-    ctx.fill();
-
-    // Front iron shield
-    if (e.shielded) {
-      ctx.fillStyle = e.stunTimer > 0 ? '#8c99a8' : '#d5e0eb';
-      ctx.strokeStyle = '#2c3847';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(-e.radius * 0.95, e.radius * 0.15, e.radius * 1.9, 8, 3);
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    // Climber ladder prop
-    if (e.weakToArrows) {
-      ctx.strokeStyle = '#d9b574';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(e.radius * 0.7, -12);
-      ctx.lineTo(e.radius * 0.7, 10);
-      ctx.moveTo(e.radius * 1.1, -12);
-      ctx.lineTo(e.radius * 1.1, 10);
-      ctx.stroke();
-    }
-  }
-
-  // Status indicators (Arrow Mark / Stun)
-  if (e.arrowMark > 0) {
-    ctx.fillStyle = '#ffe15c';
-    ctx.beginPath();
-    ctx.moveTo(0, -e.radius - 11);
-    ctx.lineTo(4, -e.radius - 7);
-    ctx.lineTo(0, -e.radius - 3);
-    ctx.lineTo(-4, -e.radius - 7);
-    ctx.closePath();
-    ctx.fill();
-  }
-  if (e.stunTimer > 0) {
-    ctx.fillStyle = '#fff080';
-    ctx.font = 'bold 11px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('★', 0, -e.radius - 10);
-  }
-
-  // HP Bar (shown when damaged or high-value target)
-  if (!e.isBoss && (e.hp < e.maxHp || e.isSupply || e.isDrum || e.isWoodSiege)) {
-    const bw = Math.max(20, e.radius * 1.9);
-    const bh = 4;
-    ctx.fillStyle = 'rgba(20, 12, 8, 0.75)';
-    ctx.fillRect(-bw / 2, -e.radius - 8, bw, bh);
-    ctx.fillStyle = e.isSupply ? '#ffcf4d' : '#e34234';
-    ctx.fillRect(-bw / 2, -e.radius - 8, bw * clamp(e.hp / e.maxHp, 0, 1), bh);
-  }
-
-  ctx.restore();
-}
-
-function drawChest(ch, now) {
-  const bob = Math.sin(ch.bob) * 3.5;
-  const x = ch.x;
-  const y = ch.y + bob;
-
-  ctx.save();
-  ctx.translate(x, y);
-
-  // Radiant pulsing golden aura
-  const pulse = 1 + Math.sin(now * 6 + ch.x) * 0.14;
-  const grad = ctx.createRadialGradient(0, 0, 4, 0, 0, 26 * pulse);
-  grad.addColorStop(0, 'rgba(255, 232, 110, 0.85)');
-  grad.addColorStop(1, 'rgba(255, 196, 46, 0)');
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(0, 0, 26 * pulse, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Chest box
-  ctx.fillStyle = '#a8341c';
-  ctx.strokeStyle = '#ffdf6b';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.roundRect(-12, -9, 24, 18, 4);
-  ctx.fill();
-  ctx.stroke();
-
-  // Golden clasp
-  ctx.fillStyle = '#ffe678';
-  ctx.fillRect(-12, -2, 24, 4);
-  ctx.fillRect(-3, -4, 6, 8);
-
-  // Decay countdown ring
-  const frac = clamp(ch.life / ch.maxLife, 0, 1);
-  ctx.strokeStyle = frac < 0.3 ? '#ff4a38' : '#fff0a8';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.arc(0, 0, 18, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-  ctx.stroke();
-
-  ctx.restore();
-}
-
-function drawSallyForce(now) {
-  const s = state.sally;
-  const g = state.general;
-
-  // Golden / flame dash trail
-  for (const pt of s.trail) {
-    const a = clamp(pt.life / 0.34, 0, 1);
-    ctx.fillStyle = pt.flame ? `rgba(255, 128, 36, ${a * 0.45})` : `rgba(255, 214, 96, ${a * 0.38})`;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 13 * a, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // Elite Retinue riders
-  for (const r of s.retinue) {
-    const bob = Math.sin(r.phase) * 2;
-    ctx.save();
-    ctx.translate(r.x, r.y + bob);
-    ctx.fillStyle = 'rgba(26, 15, 8, 0.28)';
-    ctx.beginPath();
-    ctx.ellipse(0, 7, 9, 5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = g.color;
-    ctx.strokeStyle = '#ffe594';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#fff5d6';
-    ctx.beginPath();
-    ctx.arc(0, -2, 3.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Hero General Miniature
-  const bob = Math.sin(now * 14) * 2;
-  ctx.save();
-  ctx.translate(s.x, s.y + bob);
-
-  // Command aura ring
-  ctx.strokeStyle = s.flameBuff > 0 ? '#ff8b2c' : '#ffe378';
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.arc(0, 0, 21 + Math.sin(now * 10) * 2, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Body & crest
-  ctx.fillStyle = g.color;
-  ctx.strokeStyle = '#fff0b3';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(0, 0, 15, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // General initial
-  ctx.font = '900 13px "Noto Sans SC", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff9e6';
-  ctx.fillText(g.name[0], 0, 4.5);
-
-  // Carried treasure indicator above general
-  if (s.carriedChests > 0) {
-    ctx.fillStyle = '#2c170b';
-    ctx.beginPath();
-    ctx.roundRect(-22, -36, 44, 15, 7);
-    ctx.fill();
-    ctx.font = 'bold 10px sans-serif';
-    ctx.fillStyle = '#ffe46e';
-    ctx.fillText(`💎×${s.carriedChests}`, 0, -25);
-  }
-
-  // Remaining Sally duration bar under general
-  if (s.status === 'active') {
-    const bw = 34;
-    ctx.fillStyle = 'rgba(20, 12, 8, 0.75)';
-    ctx.fillRect(-bw / 2, 19, bw, 4);
-    ctx.fillStyle = '#ffd95e';
-    ctx.fillRect(-bw / 2, 19, bw * clamp(s.phaseTimer / s.stayMax, 0, 1), 4);
-  }
-
-  ctx.restore();
-}
-
-function drawArrow(a) {
-  const ang = Math.atan2(a.vy, a.vx);
-  ctx.save();
-  ctx.translate(a.x, a.y);
-  ctx.rotate(ang);
-  ctx.strokeStyle = a.evolved ? '#ffe266' : '#f7ead2';
-  ctx.lineWidth = a.evolved ? 3 : 2;
-  ctx.beginPath();
-  ctx.moveTo(-12, 0);
-  ctx.lineTo(6, 0);
-  ctx.stroke();
-
-  ctx.fillStyle = a.evolved ? '#ff9922' : '#d63f2f';
-  ctx.beginPath();
-  ctx.moveTo(8, 0);
-  ctx.lineTo(2, -3.5);
-  ctx.lineTo(2, 3.5);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawLog(lg) {
-  ctx.save();
-  ctx.translate(lg.x, lg.y);
-  ctx.fillStyle = 'rgba(28, 17, 9, 0.28)';
-  ctx.beginPath();
-  ctx.roundRect(-lg.width / 2, -4, lg.width, 16, 6);
-  ctx.fill();
-
-  const grad = ctx.createLinearGradient(0, -10, 0, 10);
-  grad.addColorStop(0, lg.evolved ? '#d45a1e' : '#9e6b3b');
-  grad.addColorStop(0.5, lg.evolved ? '#7d2f12' : '#734a24');
-  grad.addColorStop(1, '#4a2e14');
-  ctx.fillStyle = grad;
-  ctx.strokeStyle = lg.evolved ? '#ffb248' : '#3d2410';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.roundRect(-lg.width / 2, -9, lg.width, 18, 6);
-  ctx.fill();
-  ctx.stroke();
-
-  // Rolling band stripes
-  ctx.strokeStyle = 'rgba(255, 224, 170, 0.45)';
-  ctx.lineWidth = 2;
-  const stripeOffset = ((lg.rot * 6) % 14) - 7;
-  ctx.beginPath();
-  ctx.moveTo(-lg.width / 2 + 8, stripeOffset * 0.6);
-  ctx.lineTo(lg.width / 2 - 8, stripeOffset * 0.6);
-  ctx.stroke();
-  ctx.restore();
-}
-
 // ================= Lifecycle & Events =================
 
 function startBattle(generalId = selectedGeneralId) {
@@ -2363,7 +1863,7 @@ function startBattle(generalId = selectedGeneralId) {
 
   renderSkillSlotsUI();
   updateHudUI();
-  showAlert('城门已闭，连弩就位！击破粮车后点击【出军】抢宝！', false, 4.0);
+  showAlert('单箭守城初启！整军 8 秒后可派大将出军破阵', false, 4.0);
 }
 
 function showStartMenu() {
@@ -2375,8 +1875,31 @@ function showStartMenu() {
   dom.modalStart.classList.remove('hidden');
 }
 
+function handleCanvasTap(ev) {
+  if (!state || state.mode !== 'playing') return;
+  const rect = dom.canvas.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  const y = ev.clientY - rect.top;
+
+  let picked = null;
+  let bestD = 42;
+  for (const e of state.enemies) {
+    if (e.dead) continue;
+    const d = dist(x, y, e.x, e.y);
+    if (d < bestD + e.radius) {
+      bestD = d;
+      picked = e;
+    }
+  }
+  state.focusTarget = picked;
+  if (picked) {
+    addFloatText(picked.x, picked.y - picked.radius - 14, '◎ 集火', '#ffe880', 12, -26);
+  }
+}
+
 function bindEvents() {
   window.addEventListener('resize', resizeCanvas);
+  dom.canvas.addEventListener('pointerdown', handleCanvasTap);
 
   dom.btnStartBattle.addEventListener('click', () => startBattle(selectedGeneralId));
   dom.btnSally.addEventListener('click', triggerSallyForth);
@@ -2429,13 +1952,13 @@ function bindEvents() {
     renderUpgradeCards();
   });
 
-  // Keyboard ergonomics on desktop
   window.addEventListener('keydown', (e) => {
     if (!state) return;
     if (e.code === 'Space' && state.mode === 'playing') {
       e.preventDefault();
       triggerSallyForth();
     } else if (state.mode === 'upgrade' && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) {
+      if (performance.now() - state.upgradeOpenAt < 300) return;
       const idx = Number(e.code.slice(-1)) - 1;
       applyUpgradeChoice(idx);
     } else if (e.code === 'KeyP' && (state.mode === 'playing' || state.mode === 'paused')) {
@@ -2451,7 +1974,6 @@ function gameLoop(ts) {
 
   if (state && state.mode === 'playing') {
     const stepDt = rawDt * state.speedMult;
-    // Sub-step at 2x speed so collisions remain crisp
     const steps = state.speedMult > 1 ? 2 : 1;
     for (let i = 0; i < steps; i++) {
       updateSimulation(stepDt / steps);
@@ -2460,11 +1982,10 @@ function gameLoop(ts) {
     updateHudUI();
   }
 
-  renderBattlefield();
+  renderer.render(state, state && state.mode === 'playing' ? rawDt * state.speedMult : rawDt * 0.4);
   requestAnimationFrame(gameLoop);
 }
 
-// Bootstrap
 resizeCanvas();
 renderGeneralPicker();
 bindEvents();
