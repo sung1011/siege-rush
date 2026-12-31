@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>孤城破阵 · Siege Rush — 城防肉鸽 × 大将出军</title>
+  <meta name="description" content="孤城破阵 (Siege Rush)：竖屏古代守城肉鸽塔防与大将限时出军抢宝破阵的 HTML5 可玩原型。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23991d19'/%3E%3Crect x='4' y='4' width='56' height='56' rx='11' fill='none' stroke='%23f5cb6e' stroke-width='3'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-size='32' font-weight='900' fill='%23fff4d6' font-family='serif'%3E%E6%88%98%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@500;700;900&family=Noto+Serif+SC:wght@700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="stage-backdrop">
+    <div id="game-shell" class="game-shell">
+      <!-- Top Battle HUD -->
+      <header class="top-hud" aria-label="战局状态栏">
+        <div class="hud-row">
+          <div class="hud-chip wave-chip">
+            <span class="chip-label">战役</span>
+            <strong id="hud-timer">00:00</strong>
+            <span id="hud-phase" class="phase-tag">第1波</span>
+          </div>
+
+          <div class="wall-bar-wrap" aria-label="城墙耐久">
+            <div class="wall-bar-meta">
+              <span class="wall-title">城防耐久</span>
+              <span id="hud-wall-text">1000 / 1000</span>
+            </div>
+            <div class="bar-track wall-track">
+              <div id="hud-wall-fill" class="bar-fill wall-fill" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <div class="hud-controls">
+            <button id="btn-speed" class="icon-btn" type="button" title="切换倍速">1x</button>
+            <button id="btn-mute" class="icon-btn" type="button" title="音效开关" aria-label="音效开关">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path class="sound-waves" d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"></path>
+              </svg>
+            </button>
+            <button id="btn-pause" class="icon-btn" type="button" title="暂停" aria-label="暂停">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="4" width="4.5" height="16" rx="1.2"></rect>
+                <rect x="13.5" y="4" width="4.5" height="16" rx="1.2"></rect>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="xp-strip">
+          <span id="hud-level" class="level-badge">Lv.1</span>
+          <div class="bar-track xp-track">
+            <div id="hud-xp-fill" class="bar-fill xp-fill" style="width: 0%"></div>
+          </div>
+          <div class="mini-stats">
+            <span id="hud-kills" title="斩敌数">⚔ 0</span>
+            <span id="hud-chests" title="夺宝数">💎 0</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Battlefield Canvas Area -->
+      <section class="arena-wrap" aria-label="主战场">
+        <canvas id="battle-canvas"></canvas>
+
+        <!-- Dynamic Tactical Alert Banner -->
+        <div id="alert-banner" class="alert-banner hidden" role="status" aria-live="polite">
+          <span id="alert-icon" class="alert-icon">⚑</span>
+          <span id="alert-text">敌军先遣粮车出没！</span>
+        </div>
+
+        <!-- Boss HP Bar Overlay -->
+        <div id="boss-bar" class="boss-bar hidden">
+          <div class="boss-bar-header">
+            <span id="boss-name">敌军主将 · 重装战车</span>
+            <span id="boss-hp-text">100%</span>
+          </div>
+          <div class="bar-track boss-track">
+            <div id="boss-hp-fill" class="bar-fill boss-fill" style="width: 100%"></div>
+          </div>
+        </div>
+
+        <!-- Sally Return Settlement Toast -->
+        <div id="triumph-toast" class="triumph-toast hidden" aria-live="polite">
+          <div class="triumph-title">凯旋回城！</div>
+          <div id="triumph-detail" class="triumph-detail">斩敌 0 · 夺宝 ×0</div>
+        </div>
+      </section>
+
+      <!-- Bottom Command Dock -->
+      <footer class="command-dock" aria-label="守城器械与出军指令区">
+        <div id="skill-slots" class="skill-slots">
+          <!-- Rendered dynamically by game.js (4 siege slots) -->
+        </div>
+
+        <div class="sally-dock">
+          <div class="sally-info left-info">
+            <span class="info-k">主将</span>
+            <strong id="dock-general-name">张辽</strong>
+            <span id="dock-retinue-count" class="info-sub">亲卫 ×4</span>
+          </div>
+
+          <button id="btn-sally" class="sally-btn" type="button" aria-label="点击出军">
+            <svg class="sally-ring" viewBox="0 0 100 100" aria-hidden="true">
+              <circle class="ring-bg" cx="50" cy="50" r="45"></circle>
+              <circle id="sally-ring-progress" class="ring-fg" cx="50" cy="50" r="45"></circle>
+            </svg>
+            <div class="sally-inner">
+              <span id="sally-badge" class="sally-badge hidden">抢宝!</span>
+              <span id="sally-glyph" class="sally-glyph">⚔</span>
+              <span id="sally-label" class="sally-label">出军</span>
+              <span id="sally-sub" class="sally-sub">就绪</span>
+            </div>
+          </button>
+
+          <div class="sally-info right-info">
+            <span class="info-k">协同提示</span>
+            <strong id="dock-synergy-hint">破门救场</strong>
+            <span id="dock-sally-cd-hint" class="info-sub">杀敌减CD</span>
+          </div>
+        </div>
+      </footer>
+
+      <!-- Start / General Select Overlay -->
+      <div id="modal-start" class="overlay-modal">
+        <div class="modal-card start-card">
+          <div class="seal-mark">孤城战役 · 3分钟原型</div>
+          <h1 class="game-title">孤城破阵</h1>
+          <p class="game-subtitle">
+            城头 <strong>4 槽器械</strong>自动倾泻火力，紧盯战机一键<strong>「出军」</strong>——大将率精锐破门冲杀、优先抢宝，鸣金凯旋连升肉鸽！
+          </p>
+
+          <div class="section-heading">择将出征（决定出军手感和流派）</div>
+          <div id="general-grid" class="general-grid">
+            <!-- Populated by game.js -->
+          </div>
+
+          <div class="intel-strip">
+            <span class="intel-tag">本关敌情</span>
+            <span>步兵人海 · 重甲盾阵 · 冲城车 · 辎重粮车 · 战鼓车 · 3:00 敌将总攻</span>
+          </div>
+
+          <button id="btn-start-battle" class="primary-cta" type="button">
+            升帐守城 · 开始战役
+          </button>
+        </div>
+      </div>
+
+      <!-- Roguelike 3-Choice Upgrade Modal -->
+      <div id="modal-upgrade" class="overlay-modal hidden">
+        <div class="modal-card upgrade-card">
+          <div class="upgrade-header">
+            <div>
+              <div id="upgrade-source-tag" class="seal-mark">军功晋升</div>
+              <h2 id="upgrade-title" class="modal-title">择一军策</h2>
+            </div>
+            <button id="btn-reroll" class="secondary-btn" type="button">
+              ↻ 刷新 (<span id="reroll-count">2</span>)
+            </button>
+          </div>
+
+          <div id="upgrade-cards" class="upgrade-choices">
+            <!-- Populated by game.js -->
+          </div>
+
+          <p id="upgrade-queue-note" class="queue-note hidden">还有 1 份战利品锦囊待开启</p>
+        </div>
+      </div>
+
+      <!-- Pause Modal -->
+      <div id="modal-pause" class="overlay-modal hidden">
+        <div class="modal-card compact-card">
+          <h2 class="modal-title">暂歇整军</h2>
+          <p class="compact-desc">点击下方按钮继续防守孤城，或更换大将重开本关。</p>
+          <div class="modal-actions">
+            <button id="btn-resume" class="primary-cta" type="button">继续战役</button>
+            <button id="btn-restart-from-pause" class="secondary-btn full-btn" type="button">重新选将</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Victory / Defeat Result Modal -->
+      <div id="modal-result" class="overlay-modal hidden">
+        <div class="modal-card result-card">
+          <div id="result-seal" class="seal-mark">战役结算</div>
+          <h2 id="result-title" class="result-title">大破敌军！</h2>
+          <p id="result-subtitle" class="compact-desc">孤城巍然屹立，敌军主将溃败而逃！</p>
+
+          <div id="result-stats" class="result-stats">
+            <!-- Populated by game.js -->
+          </div>
+
+          <div id="result-build" class="result-build">
+            <!-- Equipped skills summary -->
+          </div>
+
+          <div class="modal-actions">
+            <button id="btn-play-again" class="primary-cta" type="button">再战一局</button>
+            <button id="btn-change-general" class="secondary-btn full-btn" type="button">更换主将</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="./src/game.js"></script>
+</body>
+</html>
