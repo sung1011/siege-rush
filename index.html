@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>孤城破阵 · Siege Rush — 城防肉鸽 × 大将出军</title>
-  <meta name="description" content="孤城破阵 (Siege Rush)：竖屏古代守城肉鸽塔防与大将限时出军抢宝破阵，支持3大战役、组合羁绊、Lv.3分支进化与战功局外养成。" />
+  <title>孤城破阵 · Siege Rush V1.0 — 四将守城 × 见招拆招</title>
+  <meta name="description" content="孤城破阵 (Siege Rush V1.0)：竖屏古代四将守城肉鸽塔防，开局张辽单箭起步，局内请齐张辽、张飞、周瑜、吕布，独立CD出征与见招拆招破招反杀。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23991d19'/%3E%3Crect x='4' y='4' width='56' height='56' rx='11' fill='none' stroke='%23f5cb6e' stroke-width='3'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-size='32' font-weight='900' fill='%23fff4d6' font-family='serif'%3E%E6%88%98%3C/text%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -57,6 +57,7 @@
           </div>
           <div class="mini-stats">
             <span id="hud-kills" title="斩敌数">⚔ 0</span>
+            <span id="hud-parries" title="见招拆招破招数">⚡ 0</span>
             <span id="hud-chests" title="夺宝数">💎 0</span>
           </div>
         </div>
@@ -75,7 +76,7 @@
         <!-- Boss HP Bar Overlay -->
         <div id="boss-bar" class="boss-bar hidden">
           <div class="boss-bar-header">
-            <span id="boss-name">敌军主将 · 重装战车</span>
+            <span id="boss-name">敌军主帅 · 督战战车</span>
             <span id="boss-hp-text">100%</span>
           </div>
           <div class="bar-track boss-track">
@@ -83,12 +84,21 @@
           </div>
         </div>
 
-        <!-- Non-pausing Hero War-Banner Callout on Sally Forth -->
+        <!-- Non-pausing Hero War-Banner Callout on General Sally -->
         <div id="hero-banner" class="hero-banner hidden" aria-hidden="true">
           <span id="hero-banner-icon" class="hb-icon">🐎</span>
           <div class="hb-copy">
-            <strong id="hero-banner-name">张辽 · 疾风突袭</strong>
-            <span id="hero-banner-cry">八百破十万！</span>
+            <strong id="hero-banner-name">张辽 · 疾风斩首</strong>
+            <span id="hero-banner-cry">直捣黄龙，断阵夺旗！</span>
+          </div>
+        </div>
+
+        <!-- Dramatic Counter-Parry Break Callout Banner -->
+        <div id="counter-banner" class="counter-banner hidden" aria-live="polite">
+          <span class="cb-bolt">⚡</span>
+          <div class="cb-copy">
+            <strong id="counter-banner-title">奇谋破招！</strong>
+            <span id="counter-banner-detail">张飞撞停敌将【裂门冲锋】· 返还冷却！</span>
           </div>
         </div>
 
@@ -100,46 +110,23 @@
 
         <!-- Sally Return Settlement Toast -->
         <div id="triumph-toast" class="triumph-toast hidden" aria-live="polite">
-          <div class="triumph-title">凯旋回城！</div>
+          <div id="triumph-title" class="triumph-title">凯旋回城！</div>
           <div id="triumph-detail" class="triumph-detail">斩敌 0 · 夺宝 ×0</div>
         </div>
       </section>
 
-      <!-- Bottom Command Dock -->
-      <footer class="command-dock" aria-label="守城器械与出军指令区">
-        <!-- Active Cross-Slot Synergies Strip (auto-hidden when empty) -->
-        <div id="synergy-bar" class="synergy-bar hidden" aria-label="已激活组合羁绊"></div>
-
-        <div id="skill-slots" class="skill-slots"></div>
-
-        <div class="sally-dock">
-          <div class="sally-info left-info">
-            <span class="info-k">主将</span>
-            <strong id="dock-general-name">张辽</strong>
-            <span id="dock-retinue-count" class="info-sub">精锐亲卫 ×4</span>
+      <!-- Bottom Unified 4-General Command Dock -->
+      <footer class="command-dock" aria-label="四将守城与出征破招指令区">
+        <div class="dock-meta-row">
+          <div id="synergy-bar" class="synergy-bar">
+            <span class="dock-tip-pill">点击亮牌出征破招 · 出征中点地转火</span>
           </div>
+          <span id="field-slots-pill" class="field-slots-pill">阵前 0/2</span>
+        </div>
 
-          <div class="sally-btn-wrap">
-            <div id="sally-guide" class="sally-guide hidden">点此出军夺宝！</div>
-            <button id="btn-sally" class="sally-btn" type="button" aria-label="点击出军">
-              <svg class="sally-ring" viewBox="0 0 100 100" aria-hidden="true">
-                <circle class="ring-bg" cx="50" cy="50" r="45"></circle>
-                <circle id="sally-ring-progress" class="ring-fg" cx="50" cy="50" r="45"></circle>
-              </svg>
-              <div class="sally-inner">
-                <span id="sally-badge" class="sally-badge hidden">抢宝!</span>
-                <span id="sally-glyph" class="sally-glyph">⚔</span>
-                <span id="sally-label" class="sally-label">出军</span>
-                <span id="sally-sub" class="sally-sub">就绪</span>
-              </div>
-            </button>
-          </div>
-
-          <div class="sally-info right-info">
-            <span class="info-k">战局军令</span>
-            <strong id="dock-synergy-hint">迅捷抢宝</strong>
-            <span id="dock-sally-cd-hint" class="info-sub">出军中点地转火</span>
-          </div>
+        <div class="general-dock-wrap">
+          <div id="sally-guide" class="sally-guide hidden">点【张辽】出征夺箱！</div>
+          <div id="general-dock" class="general-dock" role="group" aria-label="四位主将出征牌"></div>
         </div>
       </footer>
 
@@ -147,44 +134,44 @@
       <div id="modal-start" class="overlay-modal">
         <div class="modal-card start-card">
           <div class="start-top-bar">
-            <div class="seal-mark">孤城破阵 · V0.5</div>
-            <div class="merit-pill" title="累计战功，可在军营永久强化或招募吕布">
+            <div class="seal-mark">孤城破阵 · V1.0</div>
+            <div class="merit-pill" title="累计战功，可在军营永久强化四将与城防">
               🏅 战功 <strong id="meta-merit-display">0</strong>
             </div>
           </div>
 
           <h1 class="game-title">孤城破阵</h1>
           <p class="game-subtitle">
-            初始单箭死守、4 槽器械叠羁绊与分支进化，抓准时机一键<strong>「出军」</strong>破门夺宝，出军中点地可随时指挥大将转火！
+            <strong>四将守城 · 见招拆招！</strong>开局张辽单箭死守，升级陆续请齐四将；敌将蓄力亮招时拍出<strong>克制主将</strong>直接破招返冷却，守住孤城即告捷！
           </p>
 
           <div class="start-tabs" role="tablist">
-            <button id="tab-campaign" class="tab-btn active" type="button" role="tab">⚔ 出征择将</button>
+            <button id="tab-campaign" class="tab-btn active" type="button" role="tab">⚔ 沙盘出征</button>
             <button id="tab-camp" class="tab-btn" type="button" role="tab">🏯 军营整备</button>
           </div>
 
-          <!-- Panel 1: Campaign & General Selection -->
+          <!-- Panel 1: Campaign & 4-General Counter Matrix -->
           <div id="panel-campaign" class="tab-panel">
-            <div class="section-heading">选择战役</div>
+            <div class="section-heading">选择战役（敌方攻城将领数随关递增）</div>
             <div id="stage-grid" class="stage-grid"></div>
             <div id="stage-intel" class="intel-strip">
-              <span class="intel-tag">本关敌情</span>
+              <span class="intel-tag">敌将情报</span>
               <span id="stage-intel-text"></span>
             </div>
 
-            <div class="section-heading">择将出征（决定出军流派与手感）</div>
-            <div id="general-grid" class="general-grid"></div>
+            <div class="section-heading">我方四将 · 驻城与破招阵图（局内陆续请将登城）</div>
+            <div id="roster-matrix" class="roster-matrix"></div>
 
             <button id="btn-start-battle" class="primary-cta" type="button">
-              升帐守城 · 开始战役
+              升帐守城 · 开启战役
             </button>
           </div>
 
           <!-- Panel 2: Meta Camp Permanent Upgrades -->
           <div id="panel-camp" class="tab-panel hidden">
-            <div class="section-heading">永久军营科技（本地自动保存）</div>
+            <div class="section-heading">永久军营科技（本地自动保存 · 全四将生效）</div>
             <div id="meta-upgrade-list" class="meta-upgrade-list"></div>
-            <p class="camp-tip">每局无论胜负皆可获得战功；通关第二战或攒满 260 战功可招募隐藏神将【吕布】。</p>
+            <p class="camp-tip">每局无论胜负皆可获得战功，成功【奇谋破招】还将获得额外战功赏赐！</p>
           </div>
         </div>
       </div>
@@ -211,9 +198,9 @@
       <div id="modal-pause" class="overlay-modal hidden">
         <div class="modal-card compact-card">
           <h2 class="modal-title">暂歇整军</h2>
-          <p class="compact-desc">点击继续防守孤城，或返回军营更换战役、主将与强化科技。</p>
+          <p class="compact-desc">快捷键：1~4 派遣四将出征 · 空格优先派破招将 · P 暂停。</p>
           <div class="modal-actions">
-            <button id="btn-resume" class="primary-cta" type="button">继续战役</button>
+            <button id="btn-resume" class="primary-cta" type="button">继续守城</button>
             <button id="btn-restart-from-pause" class="secondary-btn full-btn" type="button">返回军营</button>
           </div>
         </div>

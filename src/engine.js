@@ -1,8 +1,8 @@
 import {
-  BASE_SALLY_CD,
   ENEMY_TYPES,
   GENERALS,
   INITIAL_SALLY_WARMUP,
+  MAX_ACTIVE_SALLIES,
   MAX_WALL_HP,
   SALLY_UPGRADES,
   SIEGE_SKILLS,
@@ -26,7 +26,6 @@ export function dist(ax, ay, bx, by) {
 
 export class SiegeEngine {
   constructor({
-    generalId = GENERALS[0].id,
     stageId = STAGES[0].id,
     meta = null,
     viewW = 420,
@@ -39,15 +38,29 @@ export class SiegeEngine {
     this.wallY = wallY;
     this.onEvent = onEvent;
 
-    const general = GENERALS.find((g) => g.id === generalId) || GENERALS[0];
     const stage = STAGES.find((s) => s.id === stageId) || STAGES[0];
     const bonuses = getMetaBonuses(meta);
     const maxWallHp = MAX_WALL_HP + bonuses.wallBonus;
-    const baseWarmup = Math.max(5.5, INITIAL_SALLY_WARMUP - bonuses.sallyCdReduction * 0.4);
+    const firstWarmup = Math.max(5.5, INITIAL_SALLY_WARMUP - bonuses.sallyCdReduction * 0.4);
+
+    // 4 Unified General Slots: Only Slot 0 (Zhang Liao, Lv.1 slow single arrow) starts deployed on the wall!
+    // Slots 1-3 (Zhang Fei, Zhou Yu, Lu Bu) are recruited mid-battle via Roguelike "请将登城".
+    const roster = GENERALS.map((g, idx) => ({
+      general: { ...g },
+      unlocked: idx === 0,
+      skillId: g.skillId,
+      skillLevel: idx === 0 ? 1 : 0,
+      branch: null,
+      garrisonCd: idx === 0 ? 0.55 : 0.35,
+      maxGarrisonCd: idx === 0 ? 1.45 : 1.0,
+      fireFlash: 0,
+      sallyStatus: idx === 0 ? 'cooling' : 'locked', // 'locked' | 'cooling' | 'ready' | 'active'
+      sallyCd: idx === 0 ? firstWarmup : 0,
+      maxSallyCd: idx === 0 ? firstWarmup : g.baseCd,
+    }));
 
     this.state = {
       mode: 'playing', // 'playing' | 'upgrade' | 'paused' | 'victory' | 'defeat'
-      general: { ...general },
       stage,
       bonuses,
       time: 0,
@@ -56,53 +69,26 @@ export class SiegeEngine {
       wallHp: maxWallHp,
       maxWallHp,
       wallFlash: 0,
+      hitstop: 0, // Crisp tactile freeze-frame on counter-play parries!
       level: 1,
       xp: 0,
-      xpNeeded: 72,
+      xpNeeded: 82,
       kills: 0,
       chestsCollected: 0,
       salliesLaunched: 0,
+      parries: 0,
       rerollsLeft: 2,
       timelineIdx: 0,
       spawnTimer: 1.5,
       shake: 0,
       gateOpen: 0,
-      duskAlpha: 0, // Smooth dusk warfire transition on Boss arrival
+      duskAlpha: 0,
       focusTarget: null,
       hasUsedSallyOnce: false,
-      slots: [
-        { id: 'arrows', level: 1, branch: null, cd: 0.55, maxCd: 1.45, fireFlash: 0 },
-        null,
-        null,
-        null,
-      ],
+      roster,
       activeSynergies: [],
       sallyUpgrades: {},
-      sally: {
-        status: 'cooling',
-        cd: baseWarmup,
-        maxCd: baseWarmup,
-        phaseTimer: 0,
-        stayMax: general.duration,
-        x: viewW / 2,
-        y: wallY + 10,
-        vx: 0,
-        vy: 0,
-        facing: -Math.PI / 2,
-        stridePhase: 0,
-        dustTimer: 0,
-        attackCd: 0,
-        swingAnim: 0,
-        swingSlowTimer: 0,
-        speedSurge: 0,
-        whirlCd: 0,
-        flameBuff: 0,
-        carriedChests: 0,
-        tripKills: 0,
-        rallyOrder: null, // { x, y, life }
-        retinue: [],
-        trail: [],
-      },
+      activeSallies: [], // Up to MAX_ACTIVE_SALLIES (2) mounted Generals fighting simultaneously!
       enemies: [],
       arrows: [],
       stuckArrows: [],
@@ -120,7 +106,6 @@ export class SiegeEngine {
       currentChoices: [],
       bossSpawned: false,
       bossRef: null,
-      // Telemetry & Flow Diagnostics
       telemetry: [{ t: 0, wallPct: 100, kills: 0, level: 1, enemies: 0 }],
       nextTelemetryAt: 15,
       metrics: {
@@ -130,6 +115,7 @@ export class SiegeEngine {
         totalUpgrades: 0,
         minWallPct: 100,
         maxStreak: 0,
+        parries: 0,
       },
     };
   }
@@ -144,37 +130,43 @@ export class SiegeEngine {
     this.onEvent(type, payload);
   }
 
+  getSlot(generalId) {
+    return this.state.roster.find((r) => r.general.id === generalId) || null;
+  }
+
+  getSlotBySkill(skillId) {
+    return this.state.roster.find((r) => r.unlocked && r.skillId === skillId) || null;
+  }
+
   getSallyStacks(id) {
     return this.state.sallyUpgrades[id] || 0;
   }
 
-  getRetinueTargetCount() {
+  getRetinueCountFor(general) {
     return (
-      this.state.general.retinueCount +
+      general.retinueCount +
       this.state.bonuses.bonusRetinue +
-      this.getSallyStacks('sally_retinue') * 3
+      this.getSallyStacks('sally_retinue') * 2
     );
   }
 
-  getSallyMaxCd() {
-    const base = Math.max(11, BASE_SALLY_CD - this.state.bonuses.sallyCdReduction);
+  getGeneralMaxCd(general) {
+    const base = Math.max(9.5, general.baseCd - this.state.bonuses.sallyCdReduction);
     const haste = this.getSallyStacks('sally_haste');
-    return Math.max(7.5, base * Math.pow(0.8, haste));
+    return Math.max(7.0, base * Math.pow(0.82, haste));
   }
 
-  getSallyDuration() {
-    return this.state.general.duration + this.getSallyStacks('sally_duration') * 1.8;
+  getGeneralDuration(general) {
+    return general.duration + this.getSallyStacks('sally_duration') * 1.6;
   }
 
   getSallyDamageMult() {
+    const dualBonus = this.state.activeSallies.length >= 2 ? 1.25 : 1.0;
     return (
-      (1 + this.getSallyStacks('sally_duration') * 0.35 + (this.state.level - 1) * 0.08) *
-      this.state.bonuses.sallyDmgMult
+      (1 + this.getSallyStacks('sally_duration') * 0.32 + (this.state.level - 1) * 0.08) *
+      this.state.bonuses.sallyDmgMult *
+      dualBonus
     );
-  }
-
-  getSlotById(skillId) {
-    return this.state.slots.find((s) => s && s.id === skillId) || null;
   }
 
   hasSynergy(synId) {
@@ -182,11 +174,13 @@ export class SiegeEngine {
   }
 
   recomputeSynergies() {
-    const equippedIds = new Set(this.state.slots.filter(Boolean).map((s) => s.id));
+    const equippedSkills = new Set(
+      this.state.roster.filter((r) => r.unlocked).map((r) => r.skillId)
+    );
     const prev = new Set(this.state.activeSynergies);
     const next = [];
     for (const syn of SYNERGIES) {
-      if (syn.requires.every((r) => equippedIds.has(r))) {
+      if (syn.requires.every((r) => equippedSkills.has(r))) {
         next.push(syn.id);
         if (!prev.has(syn.id)) {
           this.emit('alert', {
@@ -202,19 +196,37 @@ export class SiegeEngine {
   }
 
   getPotentialSynergyLabel(skillId) {
-    const equippedIds = new Set(this.state.slots.filter(Boolean).map((s) => s.id));
+    const equippedSkills = new Set(
+      this.state.roster.filter((r) => r.unlocked).map((r) => r.skillId)
+    );
     for (const syn of SYNERGIES) {
       if (!syn.requires.includes(skillId)) continue;
       const other = syn.requires.find((r) => r !== skillId);
-      if (equippedIds.has(other) && !this.hasSynergy(syn.id)) {
+      if (equippedSkills.has(other) && !this.hasSynergy(syn.id)) {
         return `★ 可激活羁绊【${syn.icon} ${syn.name}】`;
       }
     }
     return null;
   }
 
+  // Returns Map<generalId, enemyGeneral> for any currently telegraphing/charging enemy generals
+  getCounterOpportunities() {
+    const map = new Map();
+    for (const e of this.state.enemies) {
+      if (
+        !e.dead &&
+        e.isEnemyGeneral &&
+        (e.castState === 'telegraph' || e.castState === 'charging') &&
+        e.counterGeneralId
+      ) {
+        map.set(e.counterGeneralId, e);
+      }
+    }
+    return map;
+  }
+
   addFloatText(x, y, text, color = '#fff7e0', size = 13, vy = -40) {
-    if (this.state.floatTexts.length > 48) this.state.floatTexts.shift();
+    if (this.state.floatTexts.length > 52) this.state.floatTexts.shift();
     this.state.floatTexts.push({
       x: x + rand(-7, 7),
       y,
@@ -222,13 +234,13 @@ export class SiegeEngine {
       color,
       size,
       vy,
-      life: 0.78,
-      maxLife: 0.78,
+      life: 0.82,
+      maxLife: 0.82,
     });
   }
 
   spawnParticles(x, y, color, count = 8, speed = 85, size = 3.5, shape = 'circle') {
-    if (this.state.particles.length > 160) return;
+    if (this.state.particles.length > 170) return;
     for (let i = 0; i < count; i++) {
       const ang = rand(0, Math.PI * 2);
       const spd = rand(speed * 0.35, speed);
@@ -274,24 +286,33 @@ export class SiegeEngine {
     });
   }
 
-  // ================= Interactive Orders =================
+  // ================= Interactive Tap (Rally Nearest Active General OR Focus Enemy) =================
 
   handleTap(x, y) {
     const st = this.state;
     if (st.mode !== 'playing') return;
 
-    // 1. If General is actively on the field, tapping issues a "军令突袭" Rally Redirect Order!
-    if (st.sally.status === 'active') {
+    const active = st.activeSallies.filter((s) => s.status === 'active');
+    if (active.length > 0) {
       const rx = clamp(x, 28, this.viewW - 28);
-      const ry = clamp(y, 44, this.wallY - 26);
-      st.sally.rallyOrder = { x: rx, y: ry, life: 3.4 };
+      const ry = clamp(y, 46, this.wallY - 26);
+      // Direct closest active General to rally point
+      let chosen = active[0];
+      let bestD = Infinity;
+      for (const s of active) {
+        const d = dist(s.x, s.y, rx, ry);
+        if (d < bestD) {
+          bestD = d;
+          chosen = s;
+        }
+      }
+      chosen.rallyOrder = { x: rx, y: ry, life: 3.4 };
       this.addShockwave(rx, ry, 34, '#ffe16e', 3, 0.35);
-      this.addFloatText(rx, ry - 18, '⚑ 军令突袭', '#ffe680', 13, -30);
+      this.addFloatText(rx, ry - 18, `⚑ ${chosen.general.name}转火`, '#ffe680', 13, -30);
       this.emit('sfx', { name: 'rallyOrder' });
       return;
     }
 
-    // 2. Otherwise, tap-to-focus an enemy target for wall archers
     let picked = null;
     let bestD = 42;
     for (const e of st.enemies) {
@@ -316,11 +337,13 @@ export class SiegeEngine {
 
     const st = this.state;
     const progress = clamp(st.time / STAGE_DURATION, 0, 1.2);
-    const timeScale = (1 + progress * 1.65 + Math.pow(progress, 2.2) * 3.4) * st.stage.hpMult;
-    const maxHp = Math.round(def.hp * (def.isBoss ? st.stage.hpMult : timeScale));
+    const earlyRamp = def.isBoss ? 1 : 0.68 + 0.32 * clamp(st.time / 42, 0, 1);
+    const timeScale = (1 + progress * 1.6 + Math.pow(progress, 2.2) * 3.3) * st.stage.hpMult * earlyRamp;
+    const maxHp = Math.round(
+      def.hp * (def.isBoss ? st.stage.hpMult : def.isEnemyGeneral ? (1 + progress * 0.65) * st.stage.hpMult : timeScale)
+    );
 
-    // Spawn naturally emerging from the top enemy encampment gate/palisade (y ~ 26..44)
-    let x = customX !== null ? customX : rand(42, this.viewW - 42);
+    let x = customX !== null ? customX : rand(44, this.viewW - 44);
     let y = customY !== null ? customY : rand(24, 42);
     let vx = 0;
     let vy = def.speed;
@@ -331,12 +354,15 @@ export class SiegeEngine {
       y = rand(this.viewH * 0.28, this.viewH * 0.48);
       vx = fromLeft ? def.speed : -def.speed;
       vy = 3;
+    } else if (def.isEnemyGeneral && customX === null) {
+      x = rand(this.viewW * 0.26, this.viewW * 0.74);
     }
 
     const enemy = {
       uid: Math.random().toString(36).slice(2),
       type: typeKey,
       name: def.name,
+      shortChar: def.shortChar || '',
       x,
       y,
       vx,
@@ -349,7 +375,9 @@ export class SiegeEngine {
       radius: def.radius,
       hp: maxHp,
       maxHp,
-      wallDps: def.wallDps,
+      shieldHp: 0, // Blue shield granted by Enemy Bulwark!
+      maxShieldHp: 0,
+      wallDps: def.wallDps || 0,
       ramSlamDmg: def.ramSlamDmg || 0,
       ramSlamCd: def.ramSlamCd || 0,
       ramCharge: 0,
@@ -363,18 +391,27 @@ export class SiegeEngine {
       climbing: false,
       climbProgress: 0,
       isSupply: !!def.isSupply,
-      isDrum: !!def.isDrum,
       isWoodSiege: !!def.isWoodSiege,
       isBoss: !!def.isBoss,
+      isEnemyGeneral: !!def.isEnemyGeneral,
       stopY: def.stopYRatio ? this.viewH * def.stopYRatio : null,
       alwaysDropChest: !!def.alwaysDropChest,
+      // Enemy General Casting State Machine
+      castType: def.castType || null,
+      castName: def.castName || '',
+      castTelegraphMax: def.castTelegraph || 3.0,
+      castInterval: def.castInterval || 10,
+      counterGeneralId: def.counterGeneralId || null,
+      castState: 'idle', // 'idle' | 'telegraph' | 'charging' | 'broken'
+      castCd: def.isEnemyGeneral ? 1.4 : 0,
+      castTimer: 0,
+      hasteTimer: 0,
       hitFlash: 0,
       arrowMark: 0,
       stunTimer: 0,
       slowTimer: 0,
       slowStrength: 0.52,
       armorBreak: 0,
-      drumPulseCd: 2.4,
       bossChest70: false,
       bossChest35: false,
       wobblePhase: rand(0, Math.PI * 2),
@@ -440,7 +477,6 @@ export class SiegeEngine {
         dmg *= enemy.climbing ? 2.4 : 1.85;
         isCrit = true;
         if (enemy.climbing) {
-          // Knock ladder climber right off the wall!
           enemy.climbing = false;
           enemy.climbProgress = 0;
           enemy.y = Math.max(48, enemy.y - 34);
@@ -457,10 +493,9 @@ export class SiegeEngine {
       ) {
         dmg *= 0.48;
         textColor = '#c5d2de';
-        if (Math.random() < 0.28) tagText = '盾挡';
+        if (Math.random() < 0.25) tagText = '盾挡';
       }
 
-      // Cross-slot Synergy: 破阵连射 (arrows + logs)
       if (this.hasSynergy('pierce_combo') && enemy.stunTimer > 0) {
         dmg *= 1.6;
         isCrit = true;
@@ -469,14 +504,14 @@ export class SiegeEngine {
       }
     }
 
-    if (source === 'burn' && enemy.isWoodSiege) {
-      const oilSlot = this.getSlotById('oil');
+    if (source === 'burn' && (enemy.isWoodSiege || enemy.shieldHp > 0)) {
+      const oilSlot = this.getSlotBySkill('oil');
       dmg *= oilSlot && oilSlot.branch === 'napalm' ? 2.2 : 1.75;
       textColor = '#ff9843';
     }
 
-    if (source === 'catapult' && (enemy.isWoodSiege || enemy.isBoss || enemy.isDrum)) {
-      const catSlot = this.getSlotById('catapult');
+    if (source === 'catapult' && (enemy.isWoodSiege || enemy.isEnemyGeneral)) {
+      const catSlot = this.getSlotBySkill('catapult');
       dmg *= catSlot && catSlot.branch === 'siegebreaker' ? 2.0 : 1.5;
       isCrit = true;
     }
@@ -485,29 +520,67 @@ export class SiegeEngine {
       dmg *= 1.3;
     }
 
+    // Channeling Super-Armor (霸体蓄力): normal poke reduced 65%, encouraging Counter-Parry!
+    if (
+      enemy.isEnemyGeneral &&
+      (enemy.castState === 'telegraph' || enemy.castState === 'charging') &&
+      !opts.isCounterBreak
+    ) {
+      dmg *= 0.35;
+    }
+
+    if (enemy.hasteTimer > 0 && !opts.isCounterBreak) {
+      dmg *= 0.72;
+    }
+
     if (source === 'sally') {
       if (enemy.stunTimer > 0) {
-        dmg *= 2.6;
+        dmg *= 2.5;
         isCrit = true;
-        tagText = '破阵暴击!';
+        if (!tagText) tagText = '破阵暴击!';
         textColor = '#ffd84d';
       } else if (enemy.arrowMark > 0) {
-        dmg *= 1.85;
+        dmg *= 1.8;
         isCrit = true;
-        tagText = '箭伤斩杀!';
+        if (!tagText) tagText = '箭伤斩杀!';
         textColor = '#ffe680';
-        if (st.sally.status === 'active') {
-          st.sally.phaseTimer = Math.min(st.sally.stayMax + 2, st.sally.phaseTimer + 0.14);
+        if (opts.sallyRef && opts.sallyRef.status === 'active') {
+          opts.sallyRef.phaseTimer = Math.min(
+            opts.sallyRef.stayMax + 2,
+            opts.sallyRef.phaseTimer + 0.14
+          );
         }
       }
     }
 
     dmg = Math.max(1, Math.round(dmg));
-    enemy.hp -= dmg;
+
+    // Absorb with blue shield first (unless fire melts it at 2x speed!)
+    if (enemy.shieldHp > 0) {
+      const shieldBurn = source === 'burn' ? dmg * 2 : dmg;
+      if (shieldBurn >= enemy.shieldHp) {
+        const overflow = Math.max(0, Math.round(dmg - enemy.shieldHp / (source === 'burn' ? 2 : 1)));
+        enemy.shieldHp = 0;
+        enemy.hp -= overflow;
+        this.spawnParticles(enemy.x, enemy.y, '#7dd3fc', 8, 90, 3.5);
+      } else {
+        enemy.shieldHp -= shieldBurn;
+        textColor = '#93c5fd';
+      }
+    } else {
+      enemy.hp -= dmg;
+    }
+
     enemy.hitFlash = 0.12;
 
     if (opts.knockback && !enemy.isBoss) {
-      const kbFactor = enemy.isWoodSiege ? 0.22 : enemy.shielded ? 0.52 : 1;
+      const kbFactor = enemy.isEnemyGeneral
+        ? 0.28
+        : enemy.isWoodSiege
+          ? 0.22
+          : enemy.shielded
+            ? 0.52
+            : 1;
       const kb = opts.knockback * kbFactor;
       enemy.y = Math.max(46, enemy.y - kb);
       if (enemy.climbing) {
@@ -517,7 +590,7 @@ export class SiegeEngine {
       if (enemy.ramCharge > 0) {
         enemy.ramCharge = Math.max(0, enemy.ramCharge - 0.32);
       }
-      if (!enemy.isWoodSiege && !enemy.isSupply && kb >= 16) {
+      if (!enemy.isWoodSiege && !enemy.isSupply && !enemy.isEnemyGeneral && kb >= 16) {
         enemy.vz = Math.max(enemy.vz, 115 + Math.min(110, kb * 2.2));
         enemy.spin = (Math.random() < 0.5 ? -1 : 1) * rand(8, 15);
       }
@@ -525,81 +598,72 @@ export class SiegeEngine {
     }
 
     if (opts.stun && !enemy.isBoss && !enemy.isWoodSiege) {
-      enemy.stunTimer = Math.max(enemy.stunTimer, enemy.shielded ? opts.stun * 0.72 : opts.stun);
+      const stunMult = enemy.isEnemyGeneral ? (opts.forceStun ? 1 : 0.4) : enemy.shielded ? 0.72 : 1;
+      enemy.stunTimer = Math.max(enemy.stunTimer, opts.stun * stunMult);
     }
     if (opts.slow) {
       enemy.slowTimer = Math.max(enemy.slowTimer, opts.slow);
-      if (opts.slowStrength) {
-        enemy.slowStrength = Math.min(enemy.slowStrength, opts.slowStrength);
-      }
+      if (opts.slowStrength) enemy.slowStrength = Math.min(enemy.slowStrength, opts.slowStrength);
     }
-    if (opts.arrowMark) {
-      enemy.arrowMark = Math.max(enemy.arrowMark, 4.5);
-    }
-    if (opts.armorBreak) {
-      enemy.armorBreak = Math.max(enemy.armorBreak, 4.8);
-    }
+    if (opts.arrowMark) enemy.arrowMark = Math.max(enemy.arrowMark, 4.5);
+    if (opts.armorBreak) enemy.armorBreak = Math.max(enemy.armorBreak, 4.8);
 
-    // Boss milestone chests
     if (enemy.isBoss) {
       const ratio = enemy.hp / enemy.maxHp;
       if (!enemy.bossChest70 && ratio <= 0.72) {
         enemy.bossChest70 = true;
         this.dropChest(enemy.x + rand(-40, 40), enemy.y + 44, '绝世锦囊');
         this.emit('alert', {
-          text: '💎 Boss 掉落【绝世锦囊】！快派大将出军抢夺进化超武！',
+          text: '💎 主帅掉落【绝世锦囊】！快派主将出征抢宝进化超武！',
           urgent: true,
           duration: 4.2,
         });
       } else if (!enemy.bossChest35 && ratio <= 0.38) {
         enemy.bossChest35 = true;
         this.dropChest(enemy.x + rand(-40, 40), enemy.y + 44, '绝世锦囊');
-        this.emit('alert', {
-          text: '💎 Boss 再次掉落【绝世锦囊】！最后一搏！',
-          urgent: true,
-          duration: 4.2,
-        });
       }
     }
 
     if (tagText) {
       this.addFloatText(enemy.x, enemy.y - enemy.radius - 13, `${tagText} ${dmg}`, textColor, 14, -52);
-    } else if (isCrit || source !== 'burn' || Math.random() < 0.38) {
+    } else if (isCrit || source !== 'burn' || Math.random() < 0.36) {
       this.addFloatText(enemy.x, enemy.y - enemy.radius - 4, String(dmg), textColor, isCrit ? 15 : 12, -38);
     }
 
     if (enemy.hp <= 0) {
-      this.killEnemy(enemy, source === 'sally');
+      this.killEnemy(enemy, opts.sallyRef || null);
       return true;
     }
     return false;
   }
 
-  killEnemy(enemy, bySally = false) {
+  killEnemy(enemy, sallyRef = null) {
     if (enemy.dead) return;
     const st = this.state;
     enemy.dead = true;
     if (st.focusTarget === enemy) st.focusTarget = null;
     st.kills += 1;
 
-    if (bySally) {
-      st.sally.tripKills += 1;
-      st.metrics.maxStreak = Math.max(st.metrics.maxStreak, st.sally.tripKills);
-      // Lu Bu Red Hare speed surge on kill!
-      if (st.general.special === 'unmatched_whirl') {
-        st.sally.speedSurge = 1.2;
+    if (sallyRef) {
+      sallyRef.tripKills += 1;
+      st.metrics.maxStreak = Math.max(st.metrics.maxStreak, sallyRef.tripKills);
+      if (sallyRef.general.special === 'unmatched_whirl') {
+        sallyRef.speedSurge = 1.25;
       }
     }
 
-    if (st.sally.status === 'cooling') {
-      const hasteMult = 1 + this.getSallyStacks('sally_haste');
-      st.sally.cd = Math.max(0, st.sally.cd - 0.14 * hasteMult);
+    // Kills gently accelerate ALL cooling unlocked generals!
+    const hasteMult = 1 + this.getSallyStacks('sally_haste') * 0.5;
+    for (const slot of st.roster) {
+      if (slot.unlocked && slot.sallyStatus === 'cooling') {
+        slot.sallyCd = Math.max(0, slot.sallyCd - 0.1 * hasteMult);
+      }
     }
 
-    if (enemy.isWoodSiege || enemy.isSupply || enemy.isDrum) {
+    if (enemy.isWoodSiege || enemy.isSupply || enemy.isEnemyGeneral) {
       this.spawnParticles(enemy.x, enemy.y, '#9c6732', 14, 130, 5, 'rect');
-      this.spawnParticles(enemy.x, enemy.y, '#ff9843', 10, 95, 4);
-      st.shake = Math.max(st.shake, enemy.isBoss ? 12 : 6);
+      this.spawnParticles(enemy.x, enemy.y, '#ff9843', 12, 100, 4);
+      st.shake = Math.max(st.shake, enemy.isBoss ? 12 : 7);
     } else {
       this.spawnParticles(enemy.x, enemy.y, enemy.helmet, 5, 75, 3);
       this.spawnParticles(enemy.x, enemy.y, '#d6c19e', 4, 48, 4);
@@ -609,10 +673,11 @@ export class SiegeEngine {
 
     if (enemy.alwaysDropChest) {
       this.dropChest(enemy.x, enemy.y);
-    } else if (enemy.type === 'shield' && Math.random() < 0.06) {
+    } else if (enemy.type === 'shield' && Math.random() < 0.05) {
       this.dropChest(enemy.x, enemy.y);
     }
 
+    // Victory check: Boss defeated (Hold-the-City victory!)
     if (enemy.isBoss) {
       this.emit('sfx', { name: 'triumph' });
       this.endBattle(true);
@@ -628,33 +693,45 @@ export class SiegeEngine {
       if (st.metrics.firstLevelTime === null) {
         st.metrics.firstLevelTime = Number(st.time.toFixed(1));
       }
-      st.xpNeeded = Math.round(64 + (st.level - 1) * 54 + Math.pow(st.level - 1, 2) * 16);
+      st.xpNeeded = Math.round(86 + (st.level - 1) * 64 + Math.pow(st.level - 1, 2) * 18);
       this.queueUpgrade('军功晋升 · 择一军策', false);
     }
   }
 
-  // ================= 4-Slot Auto Siege Weapons =================
+  // ================= 4 Garrison Auto-Fire Weapons =================
 
-  updateSiegeSkills(dt) {
+  updateGarrisonWeapons(dt) {
     const st = this.state;
-    for (const slot of st.slots) {
-      if (!slot) continue;
+    for (const slot of st.roster) {
+      if (!slot.unlocked) continue;
       if (slot.fireFlash > 0) slot.fireFlash = Math.max(0, slot.fireFlash - dt);
-      slot.cd -= dt;
-      if (slot.cd <= 0 && st.enemies.length > 0) {
-        this.fireSiegeSkill(slot);
+
+      // Update independent Sally CD for cooling generals
+      if (slot.sallyStatus === 'cooling') {
+        slot.sallyCd -= dt;
+        if (slot.sallyCd <= 0) {
+          slot.sallyCd = 0;
+          slot.sallyStatus = 'ready';
+        }
+      }
+
+      // While a general is out on the battlefield, their wall garrison runs at 50% reserve rate (never zero!)
+      const rateMult = slot.sallyStatus === 'active' ? 0.5 : 1.0;
+      slot.garrisonCd -= dt * rateMult;
+      if (slot.garrisonCd <= 0 && st.enemies.length > 0) {
+        this.fireGarrisonSkill(slot);
       }
     }
   }
 
-  fireSiegeSkill(slot) {
+  fireGarrisonSkill(slot) {
     const st = this.state;
-    const lvl = slot.level;
+    const lvl = slot.skillLevel;
     const evolved = lvl >= 5;
     const dmgMult = st.bonuses.siegeDmgMult;
     slot.fireFlash = 0.24;
 
-    if (slot.id === 'arrows') {
+    if (slot.skillId === 'arrows') {
       const isPierce = slot.branch === 'pierce';
       const isVolley = slot.branch === 'volley';
       let count = [0, 1, 2, 2, 4, 7][lvl];
@@ -668,8 +745,8 @@ export class SiegeEngine {
 
       let cd = [0, 1.45, 1.25, 1.08, 0.92, 0.7][lvl];
       if (isVolley && lvl >= 3) cd *= 0.82;
-      slot.maxCd = cd;
-      slot.cd = cd;
+      slot.maxGarrisonCd = cd;
+      slot.garrisonCd = cd;
 
       const target = st.focusTarget && !st.focusTarget.dead ? st.focusTarget : this.findLowestEnemy();
       const originX = count === 1 ? this.viewW / 2 - 61 : this.viewW / 2;
@@ -699,7 +776,7 @@ export class SiegeEngine {
         });
       }
       this.emit('sfx', { name: 'arrow' });
-    } else if (slot.id === 'logs') {
+    } else if (slot.skillId === 'logs') {
       const isSpiked = slot.branch === 'spiked';
       const isRapid = slot.branch === 'rapid';
       const lanes = [0, 1, 2, 2, 3, 3][lvl];
@@ -708,8 +785,8 @@ export class SiegeEngine {
       if (isSpiked && lvl >= 3) dmg *= 1.65;
       let cd = [0, 4.4, 4.0, 3.6, 3.0, 2.5][lvl];
       if (isRapid && lvl >= 3) cd *= 0.7;
-      slot.maxCd = cd;
-      slot.cd = cd;
+      slot.maxGarrisonCd = cd;
+      slot.garrisonCd = cd;
 
       const spacing = this.viewW / (lanes + 1);
       for (let i = 0; i < lanes; i++) {
@@ -736,7 +813,7 @@ export class SiegeEngine {
       }
       this.emit('sfx', { name: 'logRoll' });
       st.shake = Math.max(st.shake, 2.5);
-    } else if (slot.id === 'oil') {
+    } else if (slot.skillId === 'oil') {
       const isTar = slot.branch === 'tar';
       const isNapalm = slot.branch === 'napalm';
       let jars = [0, 1, 1, 1, 2, 3][lvl];
@@ -745,8 +822,8 @@ export class SiegeEngine {
       if (isTar && lvl >= 3) radius *= 1.3;
       const dps = [0, 23, 33, 40, 56, 82][lvl] * dmgMult * (isNapalm ? 1.25 : 1);
       const dur = [0, 4.6, 5.2, 5.8, 7.5, 8.2][lvl];
-      slot.maxCd = [0, 4.4, 4.0, 3.6, 3.2, 2.8][lvl];
-      slot.cd = slot.maxCd;
+      slot.maxGarrisonCd = [0, 4.4, 4.0, 3.6, 3.2, 2.8][lvl];
+      slot.garrisonCd = slot.maxGarrisonCd;
 
       for (let i = 0; i < jars; i++) {
         const tgt = this.pickDenseEnemy() || this.findLowestEnemy();
@@ -766,15 +843,15 @@ export class SiegeEngine {
           evolved,
         });
       }
-    } else if (slot.id === 'catapult') {
+    } else if (slot.skillId === 'catapult') {
       const isShrapnel = slot.branch === 'shrapnel';
       const isBreaker = slot.branch === 'siegebreaker';
       const shots = [0, 1, 1, 1, 2, 2][lvl];
       const radius = [0, 52, 68, 72, 78, 96][lvl];
       let dmg = [0, 74, 98, 124, 155, 235][lvl] * dmgMult;
       if (isBreaker && lvl >= 3) dmg *= 1.65;
-      slot.maxCd = [0, 4.6, 4.2, 3.8, 3.2, 2.7][lvl];
-      slot.cd = slot.maxCd;
+      slot.maxGarrisonCd = [0, 4.6, 4.2, 3.8, 3.2, 2.7][lvl];
+      slot.garrisonCd = slot.maxGarrisonCd;
 
       const sorted = [...st.enemies].sort((a, b) => b.hp - a.hp);
       for (let i = 0; i < shots; i++) {
@@ -812,82 +889,223 @@ export class SiegeEngine {
 
   pickDenseEnemy() {
     if (this.state.enemies.length === 0) return null;
-    const priority = this.state.enemies.find((e) => !e.dead && (e.shielded || e.isWoodSiege));
+    const priority = this.state.enemies.find(
+      (e) => !e.dead && (e.shielded || e.shieldHp > 0 || e.isWoodSiege || e.isEnemyGeneral)
+    );
     if (priority && Math.random() < 0.72) return priority;
     return this.state.enemies[Math.floor(Math.random() * this.state.enemies.length)];
   }
 
-  // ================= Sally Forth (出军) — Weighty Grounded Cavalry =================
+  // ================= 4-General Independent Sally & Counter-Parry System =================
 
-  triggerSallyForth() {
+  triggerGeneralSally(generalId) {
     const st = this.state;
     if (st.mode !== 'playing') return false;
-    const s = st.sally;
-    if (s.status !== 'ready') return false;
+    const slot = this.getSlot(generalId);
+    if (!slot || !slot.unlocked || slot.sallyStatus !== 'ready') return false;
+    if (st.activeSallies.length >= MAX_ACTIVE_SALLIES) return false;
 
+    const g = slot.general;
+    slot.sallyStatus = 'active';
     st.hasUsedSallyOnce = true;
     st.salliesLaunched += 1;
     st.shake = Math.max(st.shake, 7);
-    this.emit('sfx', { name: 'sallyCharge' });
-    this.emit('heroBanner', { general: st.general });
 
-    s.status = 'burst';
-    s.stayMax = this.getSallyDuration();
-    s.phaseTimer = 0.65;
-    s.maxCd = this.getSallyMaxCd();
-    s.x = this.viewW / 2;
-    s.y = this.wallY + 8;
-    s.vx = 0;
-    s.vy = -st.general.speed * 0.95;
-    s.stridePhase = 0;
-    s.dustTimer = 0;
-    s.carriedChests = 0;
-    s.tripKills = 0;
-    s.attackCd = 0.1;
-    s.swingAnim = 0;
-    s.swingSlowTimer = 0;
-    s.speedSurge = 0;
-    s.whirlCd = st.general.special === 'unmatched_whirl' ? 0.55 : 0.85;
-    s.flameBuff = st.general.special === 'flame_trail' ? s.stayMax : 0;
-    s.rallyOrder = null;
-    s.trail = [];
+    const stayMax = this.getGeneralDuration(g);
+    const laneOffset = st.activeSallies.length === 0 ? 0 : rand(-24, 24);
+    const sally = {
+      uid: `${g.id}_${Date.now()}_${Math.random()}`,
+      generalId: g.id,
+      general: g,
+      slot,
+      status: 'burst', // 'burst' | 'active' | 'retreat'
+      phaseTimer: 0.42,
+      stayMax,
+      x: this.viewW / 2 + laneOffset,
+      y: this.wallY + 8,
+      vx: 0,
+      vy: -g.speed * 0.95,
+      facing: -Math.PI / 2,
+      stridePhase: 0,
+      dustTimer: 0,
+      attackCd: 0.08,
+      swingAnim: 0,
+      swingSlowTimer: 0,
+      speedSurge: 0,
+      whirlCd: g.special === 'unmatched_whirl' ? 0.5 : 0.85,
+      flameBuff: g.special === 'flame_trail' ? stayMax : 0,
+      carriedChests: 0,
+      tripKills: 0,
+      cdRefundPct: 0,
+      rallyOrder: null,
+      retinue: [],
+      trail: [],
+    };
 
-    const count = this.getRetinueTargetCount();
-    s.retinue = [];
-    for (let i = 0; i < count; i++) {
+    const rCount = this.getRetinueCountFor(g);
+    for (let i = 0; i < rCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const rank = Math.floor(i / 2) + 1;
-      s.retinue.push({
-        x: this.viewW / 2 + side * rank * 14,
-        y: this.wallY + 14 + rank * 8,
+      sally.retinue.push({
+        x: sally.x + side * rank * 13,
+        y: this.wallY + 14 + rank * 7,
         vx: 0,
-        vy: -st.general.speed * 0.8,
-        offsetX: side * (18 + rank * 15),
-        offsetY: 16 + rank * 13,
+        vy: -g.speed * 0.8,
+        offsetX: side * (17 + rank * 14),
+        offsetY: 15 + rank * 12,
         attackCd: rand(0.08, 0.3),
         swingAnim: 0,
         phase: rand(0, Math.PI * 2),
       });
     }
 
-    const isRoar = st.general.special === 'roar_knockback';
-    const burstRadius = isRoar ? 205 : 135;
-    this.addShockwave(this.viewW / 2, this.wallY - 8, burstRadius, isRoar ? '#68b7ff' : '#ffd262', 6, 0.48);
-    this.spawnParticles(this.viewW / 2, this.wallY - 10, '#cbb082', 20, 145, 5);
+    st.activeSallies.push(sally);
+    this.emit('sfx', { name: 'sallyCharge' });
+    this.emit('heroBanner', { general: g, isDual: st.activeSallies.length >= 2 });
+
+    // Gate Burst Shockwave (instant wall rescue + immediate Roar counter check for Zhang Fei!)
+    const isRoar = g.special === 'roar_knockback';
+    const burstRadius = isRoar ? 215 : 135;
+    this.addShockwave(sally.x, this.wallY - 8, burstRadius, isRoar ? '#68b7ff' : '#ffd262', 6, 0.48);
+    this.spawnParticles(sally.x, this.wallY - 10, '#cbb082', 18, 145, 5);
 
     for (const e of st.enemies) {
       if (e.dead) continue;
-      const d = dist(e.x, e.y, this.viewW / 2, this.wallY - 8);
+      const d = dist(e.x, e.y, sally.x, this.wallY - 8);
       if (d <= burstRadius) {
-        this.damageEnemy(e, st.general.baseDamage * (isRoar ? 1.45 : 0.85) * this.getSallyDamageMult(), {
-          source: 'sally',
-          knockback: isRoar ? 90 : 54,
-          stun: isRoar ? 2.1 : 0.85,
-          color: '#ffe078',
-        });
+        if (
+          e.isEnemyGeneral &&
+          (e.castState === 'telegraph' || e.castState === 'charging') &&
+          e.counterGeneralId === g.id
+        ) {
+          this.triggerCounterBreak(sally, e);
+        } else {
+          this.damageEnemy(e, g.baseDamage * (isRoar ? 1.45 : 0.85) * this.getSallyDamageMult(), {
+            source: 'sally',
+            sallyRef: sally,
+            knockback: isRoar ? 90 : 52,
+            stun: isRoar ? 2.1 : 0.85,
+            color: '#ffe078',
+          });
+        }
       }
     }
+
     return true;
+  }
+
+  // ★ COUNTER-PLAY MIRACLE ("见招拆招 · 奇谋破招!")
+  triggerCounterBreak(sally, enemyGen) {
+    const st = this.state;
+    const g = sally.general;
+
+    enemyGen.castState = 'broken';
+    enemyGen.castTimer = 0;
+    enemyGen.castCd = enemyGen.castInterval + 2.5;
+    enemyGen.stunTimer = Math.max(enemyGen.stunTimer, 3.6);
+    enemyGen.armorBreak = Math.max(enemyGen.armorBreak, 5.2);
+
+    st.parries += 1;
+    st.metrics.parries += 1;
+    st.hitstop = 0.13; // Crisp 130ms Sekiro-style impact freeze!
+    st.shake = Math.max(st.shake, 13);
+
+    const hasteStacks = this.getSallyStacks('sally_haste');
+    sally.cdRefundPct = Math.max(sally.cdRefundPct, hasteStacks > 0 ? 0.6 : 0.45);
+    sally.swingAnim = 0.26;
+
+    const whirlBonus = 1 + this.getSallyStacks('sally_whirl') * 0.5;
+    const counterDmg = g.baseDamage * 3.8 * this.getSallyDamageMult() * whirlBonus;
+
+    this.emit('sfx', { name: 'parryCounter' });
+    this.emit('counterBanner', {
+      general: g,
+      enemyName: enemyGen.name,
+      castName: enemyGen.castName,
+    });
+    this.addShockwave(enemyGen.x, enemyGen.y, 155, '#ffe46b', 7, 0.5);
+    this.addSlashArc(sally.x, sally.y, sally.facing, 88, '#fff080', Math.PI * 1.9, 11);
+    this.spawnParticles(enemyGen.x, enemyGen.y, '#ffe470', 26, 175, 5);
+    this.addFloatText(
+      enemyGen.x,
+      enemyGen.y - enemyGen.radius - 24,
+      `⚡ 破招！${g.counterLabel}！`,
+      '#ffe86b',
+      17,
+      -62
+    );
+
+    // Signature Counter Miracle Effects per General!
+    if (g.id === 'zhangfei') {
+      // Knock charging Vanguard far back + stun nearby foes
+      enemyGen.y = Math.max(58, enemyGen.y - 110);
+      for (const other of st.enemies) {
+        if (!other.dead && other !== enemyGen && dist(other.x, other.y, enemyGen.x, enemyGen.y) <= 130) {
+          this.damageEnemy(other, g.baseDamage * 1.3 * this.getSallyDamageMult(), {
+            source: 'sally',
+            sallyRef: sally,
+            knockback: 75,
+            stun: 2.0,
+          });
+        }
+      }
+    } else if (g.id === 'zhangliao') {
+      // Spell backlash blasts ALL enemies on screen & slows them!
+      for (const other of st.enemies) {
+        if (!other.dead && other !== enemyGen) {
+          this.damageEnemy(other, 58 * this.getSallyDamageMult(), {
+            source: 'sally',
+            sallyRef: sally,
+            slow: 2.5,
+            color: '#e0b8ff',
+          });
+        }
+      }
+    } else if (g.id === 'zhouyu') {
+      // Shatter ALL enemy blue shields across the entire battlefield in fiery blasts!
+      sally.flameBuff = Math.max(sally.flameBuff, 4.5);
+      for (const other of st.enemies) {
+        if (!other.dead && (other.shieldHp > 0 || other.shielded)) {
+          other.shieldHp = 0;
+          other.armorBreak = 5.0;
+          this.addShockwave(other.x, other.y, 52, '#ff8024', 4, 0.3);
+          this.damageEnemy(other, 88 * this.getSallyDamageMult(), {
+            source: 'burn',
+            crit: true,
+            color: '#ff9638',
+          });
+        }
+      }
+    } else if (g.id === 'lvbu') {
+      // Colossal crimson Fangtian Huaji whirlwind clearing surrounding horde!
+      this.addShockwave(enemyGen.x, enemyGen.y, 175, '#ff4d75', 6, 0.45);
+      for (const other of st.enemies) {
+        if (!other.dead && other !== enemyGen && dist(other.x, other.y, enemyGen.x, enemyGen.y) <= 170) {
+          this.damageEnemy(other, g.baseDamage * 2.2 * this.getSallyDamageMult(), {
+            source: 'sally',
+            sallyRef: sally,
+            knockback: 45,
+            crit: true,
+            color: '#ff7092',
+          });
+        }
+      }
+    }
+
+    // Massive counter damage + instant bonus Golden Chest drop!
+    this.damageEnemy(enemyGen, counterDmg * 1.25, {
+      source: 'sally',
+      sallyRef: sally,
+      isCounterBreak: true,
+      forceStun: true,
+      stun: 3.6,
+      armorBreak: true,
+      crit: true,
+      color: '#ffe873',
+      tag: '奇谋破招!',
+    });
+
+    this.dropChest(enemyGen.x + rand(-18, 18), enemyGen.y + 16, '破招金箱');
   }
 
   triggerOilChainDetonation(originX, originY) {
@@ -921,269 +1139,284 @@ export class SiegeEngine {
     }
   }
 
-  updateSally(dt) {
+  updateAllSallies(dt) {
     const st = this.state;
-    const s = st.sally;
-
-    const wantOpen =
-      s.status === 'burst' || s.status === 'retreat' ? 1 : s.status === 'active' ? 0.35 : 0;
+    const anyBurstOrRetreat = st.activeSallies.some(
+      (s) => s.status === 'burst' || s.status === 'retreat'
+    );
+    const anyActive = st.activeSallies.length > 0;
+    const wantOpen = anyBurstOrRetreat ? 1 : anyActive ? 0.35 : 0;
     st.gateOpen += (wantOpen - st.gateOpen) * Math.min(1, dt * 8);
 
-    if (s.status === 'cooling') {
-      s.cd -= dt;
-      if (s.cd <= 0) {
-        s.cd = 0;
-        s.status = 'ready';
-      }
-      return;
-    }
-
-    if (s.status === 'ready') return;
-
-    const g = st.general;
     const dmgMult = this.getSallyDamageMult();
 
-    if (s.swingAnim > 0) s.swingAnim = Math.max(0, s.swingAnim - dt);
-    if (s.swingSlowTimer > 0) s.swingSlowTimer = Math.max(0, s.swingSlowTimer - dt);
-    if (s.speedSurge > 0) s.speedSurge = Math.max(0, s.speedSurge - dt);
-    if (s.flameBuff > 0) s.flameBuff = Math.max(0, s.flameBuff - dt);
+    for (let idx = st.activeSallies.length - 1; idx >= 0; idx--) {
+      const s = st.activeSallies[idx];
+      const g = s.general;
 
-    if (s.rallyOrder) {
-      s.rallyOrder.life -= dt;
-      if (s.rallyOrder.life <= 0 || dist(s.x, s.y, s.rallyOrder.x, s.rallyOrder.y) < 30) {
-        s.rallyOrder = null;
-      }
-    }
-
-    for (let i = s.trail.length - 1; i >= 0; i--) {
-      s.trail[i].life -= dt;
-      if (s.trail[i].life <= 0) s.trail.splice(i, 1);
-    }
-
-    const curSpeed = Math.hypot(s.vx, s.vy);
-    s.stridePhase += dt * (4 + curSpeed * 0.085);
-    s.dustTimer -= dt;
-    if (curSpeed > 32 && s.dustTimer <= 0) {
-      s.dustTimer = 0.14;
-      s.trail.push({
-        x: s.x + rand(-5, 5),
-        y: s.y + rand(-2, 3),
-        size: rand(5.5, 8.5),
-        life: 0.48,
-        maxLife: 0.48,
-        flame: s.flameBuff > 0,
-      });
-    }
-
-    // Scoop chests within magnet radius
-    for (let i = st.chests.length - 1; i >= 0; i--) {
-      const ch = st.chests[i];
-      if (dist(s.x, s.y, ch.x, ch.y) <= g.lootRadius) {
-        st.chests.splice(i, 1);
-        s.carriedChests += 1;
-        this.emit('sfx', { name: 'pickupChest' });
-        this.spawnParticles(ch.x, ch.y, '#ffe470', 16, 110, 4);
-        this.addFloatText(s.x, s.y - 26, `💎 夺宝 ×${s.carriedChests}`, '#ffe46b', 15, -48);
-      }
-    }
-
-    if (s.status === 'burst') {
-      const steer = Math.min(1, dt * 6.5);
-      s.vx += (0 - s.vx) * steer;
-      s.vy += (-g.speed * 0.98 - s.vy) * steer;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.phaseTimer -= dt;
-      this.updateRetinuePositions(dt, dmgMult, false);
-      if (s.phaseTimer <= 0) {
-        s.status = 'active';
-        s.phaseTimer = s.stayMax;
-      }
-      return;
-    }
-
-    if (s.status === 'active') {
-      s.phaseTimer -= dt;
-
-      let tx = this.viewW / 2;
-      let ty = this.viewH * 0.46;
+      if (s.swingAnim > 0) s.swingAnim = Math.max(0, s.swingAnim - dt);
+      if (s.swingSlowTimer > 0) s.swingSlowTimer = Math.max(0, s.swingSlowTimer - dt);
+      if (s.speedSurge > 0) s.speedSurge = Math.max(0, s.speedSurge - dt);
+      if (s.flameBuff > 0) s.flameBuff = Math.max(0, s.flameBuff - dt);
 
       if (s.rallyOrder) {
-        // Player explicitly commanded a redirect charge!
-        tx = s.rallyOrder.x;
-        ty = s.rallyOrder.y;
-      } else if (st.chests.length > 0) {
-        let bestChest = st.chests[0];
-        let bestD = Infinity;
-        for (const ch of st.chests) {
-          const d = dist(s.x, s.y, ch.x, ch.y);
-          if (d < bestD) {
-            bestD = d;
-            bestChest = ch;
+        s.rallyOrder.life -= dt;
+        if (s.rallyOrder.life <= 0 || dist(s.x, s.y, s.rallyOrder.x, s.rallyOrder.y) < 30) {
+          s.rallyOrder = null;
+        }
+      }
+
+      for (let i = s.trail.length - 1; i >= 0; i--) {
+        s.trail[i].life -= dt;
+        if (s.trail[i].life <= 0) s.trail.splice(i, 1);
+      }
+
+      const curSpeed = Math.hypot(s.vx, s.vy);
+      s.stridePhase += dt * (4 + curSpeed * 0.085);
+      s.dustTimer -= dt;
+      if (curSpeed > 32 && s.dustTimer <= 0) {
+        s.dustTimer = 0.14;
+        s.trail.push({
+          x: s.x + rand(-5, 5),
+          y: s.y + rand(-2, 3),
+          size: rand(5.5, 8.5),
+          life: 0.48,
+          maxLife: 0.48,
+          flame: s.flameBuff > 0,
+        });
+      }
+
+      // Scoop chests along path
+      for (let i = st.chests.length - 1; i >= 0; i--) {
+        const ch = st.chests[i];
+        if (dist(s.x, s.y, ch.x, ch.y) <= g.lootRadius) {
+          st.chests.splice(i, 1);
+          s.carriedChests += 1;
+          this.emit('sfx', { name: 'pickupChest' });
+          this.spawnParticles(ch.x, ch.y, '#ffe470', 16, 110, 4);
+          this.addFloatText(s.x, s.y - 26, `💎 夺宝 ×${s.carriedChests}`, '#ffe46b', 15, -48);
+        }
+      }
+
+      if (s.status === 'burst') {
+        const steer = Math.min(1, dt * 6.5);
+        s.vx += (0 - s.vx) * steer;
+        s.vy += (-g.speed * 0.98 - s.vy) * steer;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.phaseTimer -= dt;
+        this.updateRetinuePositions(s, dt, dmgMult, false);
+        if (s.phaseTimer <= 0) {
+          s.status = 'active';
+          s.phaseTimer = s.stayMax;
+        }
+        continue;
+      }
+
+      if (s.status === 'active') {
+        s.phaseTimer -= dt;
+
+        // Priority 1: Manual Rally Order -> Priority 2: Counterable Telegraphing Enemy General -> Priority 3: Chest -> Priority 4: Supply/EnemyGeneral/Nearest
+        let tx = this.viewW / 2;
+        let ty = this.viewH * 0.46;
+        let intercepting = false;
+
+        const counterTarget = st.enemies.find(
+          (e) =>
+            !e.dead &&
+            e.isEnemyGeneral &&
+            (e.castState === 'telegraph' || e.castState === 'charging') &&
+            e.counterGeneralId === g.id
+        );
+
+        if (s.rallyOrder) {
+          tx = s.rallyOrder.x;
+          ty = s.rallyOrder.y;
+        } else if (counterTarget) {
+          tx = counterTarget.x;
+          ty = counterTarget.y;
+          intercepting = true;
+        } else if (st.chests.length > 0) {
+          let bestChest = st.chests[0];
+          let bestD = Infinity;
+          for (const ch of st.chests) {
+            const d = dist(s.x, s.y, ch.x, ch.y);
+            if (d < bestD) {
+              bestD = d;
+              bestChest = ch;
+            }
           }
-        }
-        tx = bestChest.x;
-        ty = bestChest.y;
-      } else {
-        let bestScore = Infinity;
-        let targetEnemy = null;
-        for (const e of st.enemies) {
-          if (e.dead) continue;
-          let d = dist(s.x, s.y, e.x, e.y);
-          if (e.isSupply) d *= 0.4;
-          else if (e.isDrum) d *= 0.54;
-          else if (e.isWoodSiege) d *= 0.72;
-          if (d < bestScore) {
-            bestScore = d;
-            targetEnemy = e;
-          }
-        }
-        if (targetEnemy) {
-          tx = targetEnemy.x;
-          ty = targetEnemy.y;
-        }
-      }
-
-      const dx = tx - s.x;
-      const dy = ty - s.y;
-      const d = Math.hypot(dx, dy);
-
-      const swingFactor = s.swingSlowTimer > 0 ? 0.42 : 1;
-      const rushFactor = st.chests.length > 0 || s.rallyOrder ? 1.08 : 1;
-      const surgeFactor = s.speedSurge > 0 ? 1.2 : 1;
-      const arriveFactor = clamp(d / 34, 0.22, 1);
-      const maxSpd = g.speed * rushFactor * swingFactor * surgeFactor * arriveFactor;
-
-      const desiredVx = d > 6 ? (dx / d) * maxSpd : 0;
-      const desiredVy = d > 6 ? (dy / d) * maxSpd : 0;
-      const accel = Math.min(1, dt * 5.8);
-      s.vx += (desiredVx - s.vx) * accel;
-      s.vy += (desiredVy - s.vy) * accel;
-
-      s.x = clamp(s.x + s.vx * dt, 26, this.viewW - 26);
-      s.y = clamp(s.y + s.vy * dt, 48, this.wallY - 24);
-      if (Math.hypot(s.vx, s.vy) > 8) {
-        s.facing = Math.atan2(s.vy, s.vx);
-      }
-
-      // Oil Pool Synergy
-      for (const pool of st.oilPools) {
-        if (!pool.detonated && dist(s.x, s.y, pool.x, pool.y) <= pool.radius + 14) {
-          s.flameBuff = Math.max(s.flameBuff, 3.8);
-          this.triggerOilChainDetonation(s.x, s.y);
-          break;
-        }
-      }
-
-      // Zhou Yu Flame Trail
-      if (g.special === 'flame_trail' && Math.random() < dt * 3.0) {
-        for (const e of st.enemies) {
-          if (!e.dead && dist(e.x, e.y, s.x, s.y) < 48) {
-            this.damageEnemy(e, 24 * dmgMult, { source: 'burn', color: '#ff9038' });
-          }
-        }
-        this.spawnParticles(s.x, s.y + 8, '#ff8026', 3, 42, 3.4);
-      }
-
-      // General Cleave Attack
-      s.attackCd -= dt;
-      if (s.attackCd <= 0) {
-        let hitAny = false;
-        let swingAngle = s.facing;
-        const slashDmg = g.baseDamage * dmgMult * (s.flameBuff > 0 ? 1.45 : 1);
-        for (const e of st.enemies) {
-          if (e.dead) continue;
-          if (dist(s.x, s.y, e.x, e.y) <= g.cleaveRadius + e.radius) {
-            if (!hitAny) swingAngle = Math.atan2(e.y - s.y, e.x - s.x);
-            hitAny = true;
-            this.damageEnemy(e, slashDmg, {
-              source: 'sally',
-              knockback: g.special === 'roar_knockback' ? 30 : 18,
-              stun: g.special === 'roar_knockback' ? 0.55 : 0,
-              color: s.flameBuff > 0 ? '#ff9938' : '#fff3b8',
-            });
-          }
-        }
-        if (hitAny) {
-          s.attackCd = g.special === 'pierce_dash' ? 0.34 : 0.42;
-          s.swingAnim = 0.22;
-          s.swingSlowTimer = 0.16;
-          this.emit('sfx', { name: 'slash' });
-          this.addSlashArc(
-            s.x,
-            s.y,
-            swingAngle,
-            g.cleaveRadius * 0.85,
-            s.flameBuff > 0 ? '#ff8e2b' : g.id === 'lvbu' ? '#ff5478' : '#ffe580',
-            2.1,
-            8
-          );
-        }
-      }
-
-      // Whirlwind Slash (Innate for Lu Bu + Upgraded via 无双旋风)
-      const innateWhirl = g.special === 'unmatched_whirl' ? 1 : 0;
-      const whirlLv = this.getSallyStacks('sally_whirl') + innateWhirl;
-      if (whirlLv > 0) {
-        s.whirlCd -= dt;
-        if (s.whirlCd <= 0) {
-          s.whirlCd = Math.max(0.85, 1.5 - whirlLv * 0.16);
-          const wRad = 86 + whirlLv * 16;
-          s.swingAnim = 0.24;
-          const col = g.id === 'lvbu' ? '#ff5478' : '#ffcf54';
-          this.addSlashArc(s.x, s.y, s.facing, wRad * 0.85, col, Math.PI * 1.85, 10);
-          this.addShockwave(s.x, s.y, wRad, col, 4, 0.28);
-          this.emit('sfx', { name: 'slash' });
+          tx = bestChest.x;
+          ty = bestChest.y;
+        } else {
+          let bestScore = Infinity;
+          let targetEnemy = null;
           for (const e of st.enemies) {
-            if (!e.dead && dist(s.x, s.y, e.x, e.y) <= wRad + e.radius) {
-              this.damageEnemy(e, g.baseDamage * (0.85 + whirlLv * 0.42) * dmgMult, {
+            if (e.dead) continue;
+            let d = dist(s.x, s.y, e.x, e.y);
+            if (e.isSupply) d *= 0.42;
+            else if (e.isEnemyGeneral) d *= 0.55;
+            else if (e.isWoodSiege) d *= 0.72;
+            if (d < bestScore) {
+              bestScore = d;
+              targetEnemy = e;
+            }
+          }
+          if (targetEnemy) {
+            tx = targetEnemy.x;
+            ty = targetEnemy.y;
+          }
+        }
+
+        const dx = tx - s.x;
+        const dy = ty - s.y;
+        const d = Math.hypot(dx, dy);
+
+        const swingFactor = s.swingSlowTimer > 0 ? 0.42 : 1;
+        const rushFactor = intercepting ? 1.58 : st.chests.length > 0 || s.rallyOrder ? 1.08 : 1;
+        const surgeFactor = s.speedSurge > 0 ? 1.2 : 1;
+        const arriveFactor = intercepting ? 1 : clamp(d / 32, 0.24, 1);
+        const maxSpd = g.speed * rushFactor * swingFactor * surgeFactor * arriveFactor;
+
+        const desiredVx = d > 6 ? (dx / d) * maxSpd : 0;
+        const desiredVy = d > 6 ? (dy / d) * maxSpd : 0;
+        const accel = Math.min(1, dt * (intercepting ? 8.2 : 5.8));
+        s.vx += (desiredVx - s.vx) * accel;
+        s.vy += (desiredVy - s.vy) * accel;
+
+        s.x = clamp(s.x + s.vx * dt, 26, this.viewW - 26);
+        s.y = clamp(s.y + s.vy * dt, 48, this.wallY - 24);
+        if (Math.hypot(s.vx, s.vy) > 8) s.facing = Math.atan2(s.vy, s.vx);
+
+        // Counter-Break Check right on proximity!
+        if (
+          counterTarget &&
+          !counterTarget.dead &&
+          dist(s.x, s.y, counterTarget.x, counterTarget.y) <= g.cleaveRadius + counterTarget.radius + 26
+        ) {
+          this.triggerCounterBreak(s, counterTarget);
+        }
+
+        // Oil Pool Synergy
+        for (const pool of st.oilPools) {
+          if (!pool.detonated && dist(s.x, s.y, pool.x, pool.y) <= pool.radius + 14) {
+            s.flameBuff = Math.max(s.flameBuff, 3.8);
+            this.triggerOilChainDetonation(s.x, s.y);
+            break;
+          }
+        }
+
+        // Zhou Yu Flame Trail
+        if (g.special === 'flame_trail' && Math.random() < dt * 3.0) {
+          for (const e of st.enemies) {
+            if (!e.dead && dist(e.x, e.y, s.x, s.y) < 48) {
+              this.damageEnemy(e, 24 * dmgMult, { source: 'burn', color: '#ff9038' });
+            }
+          }
+          this.spawnParticles(s.x, s.y + 8, '#ff8026', 3, 42, 3.4);
+        }
+
+        // General Cleave Attack
+        s.attackCd -= dt;
+        if (s.attackCd <= 0) {
+          let hitAny = false;
+          let swingAngle = s.facing;
+          const slashDmg = g.baseDamage * dmgMult * (s.flameBuff > 0 ? 1.45 : 1);
+          for (const e of st.enemies) {
+            if (e.dead) continue;
+            if (dist(s.x, s.y, e.x, e.y) <= g.cleaveRadius + e.radius) {
+              if (!hitAny) swingAngle = Math.atan2(e.y - s.y, e.x - s.x);
+              hitAny = true;
+              this.damageEnemy(e, slashDmg, {
                 source: 'sally',
-                knockback: 28,
-                crit: true,
-                color: '#ffe26a',
+                sallyRef: s,
+                knockback: g.special === 'roar_knockback' ? 30 : 18,
+                stun: g.special === 'roar_knockback' ? 0.55 : 0,
+                color: s.flameBuff > 0 ? '#ff9938' : '#fff3b8',
               });
             }
           }
+          if (hitAny) {
+            s.attackCd = g.special === 'pierce_dash' ? 0.34 : 0.42;
+            s.swingAnim = 0.22;
+            s.swingSlowTimer = 0.16;
+            this.emit('sfx', { name: 'slash' });
+            this.addSlashArc(
+              s.x,
+              s.y,
+              swingAngle,
+              g.cleaveRadius * 0.85,
+              s.flameBuff > 0 ? '#ff8e2b' : g.id === 'lvbu' ? '#ff5478' : '#ffe580',
+              2.1,
+              8
+            );
+          }
         }
+
+        // Whirlwind Slash (Innate Lu Bu + 破招绝技 stacks)
+        const innateWhirl = g.special === 'unmatched_whirl' ? 1 : 0;
+        const whirlLv = this.getSallyStacks('sally_whirl') + innateWhirl;
+        if (whirlLv > 0) {
+          s.whirlCd -= dt;
+          if (s.whirlCd <= 0) {
+            s.whirlCd = Math.max(0.88, 1.55 - whirlLv * 0.16);
+            const wRad = 84 + whirlLv * 16;
+            s.swingAnim = 0.24;
+            const col = g.id === 'lvbu' ? '#ff5478' : '#ffcf54';
+            this.addSlashArc(s.x, s.y, s.facing, wRad * 0.85, col, Math.PI * 1.85, 10);
+            this.addShockwave(s.x, s.y, wRad, col, 4, 0.28);
+            this.emit('sfx', { name: 'slash' });
+            for (const e of st.enemies) {
+              if (!e.dead && dist(s.x, s.y, e.x, e.y) <= wRad + e.radius) {
+                this.damageEnemy(e, g.baseDamage * (0.85 + whirlLv * 0.4) * dmgMult, {
+                  source: 'sally',
+                  sallyRef: s,
+                  knockback: 26,
+                  crit: true,
+                  color: '#ffe26a',
+                });
+              }
+            }
+          }
+        }
+
+        this.updateRetinuePositions(s, dt, dmgMult, false);
+
+        if (s.phaseTimer <= 0) {
+          s.status = 'retreat';
+          s.rallyOrder = null;
+          this.emit('sfx', { name: 'retreatGong' });
+          this.addFloatText(s.x, s.y - 26, `🎺 ${g.name}鸣金回城`, '#ffe078', 14, -40);
+        }
+        continue;
       }
 
-      this.updateRetinuePositions(dt, dmgMult, false);
+      if (s.status === 'retreat') {
+        const gx = this.viewW / 2;
+        const gy = this.wallY + 12;
+        const dx = gx - s.x;
+        const dy = gy - s.y;
+        const d = Math.hypot(dx, dy);
+        const retreatSpd = g.speed * 1.35;
 
-      if (s.phaseTimer <= 0) {
-        s.status = 'retreat';
-        s.rallyOrder = null;
-        this.emit('sfx', { name: 'retreatGong' });
-        this.addFloatText(s.x, s.y - 26, '🎺 鸣金收兵！', '#ffe078', 15, -40);
-      }
-      return;
-    }
-
-    if (s.status === 'retreat') {
-      const gx = this.viewW / 2;
-      const gy = this.wallY + 12;
-      const dx = gx - s.x;
-      const dy = gy - s.y;
-      const d = Math.hypot(dx, dy);
-      const retreatSpd = g.speed * 1.32;
-
-      if (d <= 16) {
-        this.completeSallyTriumph();
-      } else {
-        const steer = Math.min(1, dt * 6.5);
-        s.vx += ((dx / d) * retreatSpd - s.vx) * steer;
-        s.vy += ((dy / d) * retreatSpd - s.vy) * steer;
-        s.x += s.vx * dt;
-        s.y += s.vy * dt;
-        s.facing = Math.atan2(s.vy, s.vx);
-        this.updateRetinuePositions(dt, dmgMult, true);
+        if (d <= 18) {
+          this.completeSallyTriumph(idx);
+        } else {
+          const steer = Math.min(1, dt * 6.5);
+          s.vx += ((dx / d) * retreatSpd - s.vx) * steer;
+          s.vy += ((dy / d) * retreatSpd - s.vy) * steer;
+          s.x += s.vx * dt;
+          s.y += s.vy * dt;
+          s.facing = Math.atan2(s.vy, s.vx);
+          this.updateRetinuePositions(s, dt, dmgMult, true);
+        }
       }
     }
   }
 
-  updateRetinuePositions(dt, dmgMult, retreating = false) {
+  updateRetinuePositions(s, dt, dmgMult, retreating = false) {
     const st = this.state;
-    const s = st.sally;
-    const maxSpd = st.general.speed * (retreating ? 1.38 : 1.02);
+    const maxSpd = s.general.speed * (retreating ? 1.4 : 1.04);
 
     for (let i = 0; i < s.retinue.length; i++) {
       const r = s.retinue[i];
@@ -1225,6 +1458,7 @@ export class SiegeEngine {
               r.swingAnim = 0.18;
               this.damageEnemy(e, 18 * dmgMult, {
                 source: 'sally',
+                sallyRef: s,
                 knockback: 8,
                 color: '#f7e5b7',
               });
@@ -1236,19 +1470,17 @@ export class SiegeEngine {
     }
   }
 
-  completeSallyTriumph() {
+  completeSallyTriumph(sallyIdx) {
     const st = this.state;
-    const s = st.sally;
-    const chests = s.carriedChests;
-    const kills = s.tripKills;
+    const s = st.activeSallies.splice(sallyIdx, 1)[0];
+    if (!s) return;
 
-    s.status = 'cooling';
-    s.maxCd = this.getSallyMaxCd();
-    s.cd = s.maxCd;
-    s.vx = 0;
-    s.vy = 0;
-    s.retinue = [];
-    s.trail = [];
+    const slot = s.slot;
+    const maxCd = this.getGeneralMaxCd(s.general);
+    const refundedCd = Math.max(2.5, maxCd * (1 - s.cdRefundPct));
+    slot.sallyStatus = 'cooling';
+    slot.maxSallyCd = maxCd;
+    slot.sallyCd = refundedCd;
 
     this.emit('sfx', { name: 'triumph' });
     this.addShockwave(this.viewW / 2, this.wallY, 85, '#ffd86b', 4, 0.35);
@@ -1257,26 +1489,140 @@ export class SiegeEngine {
     let bonusChests = 0;
     const greedStacks = this.getSallyStacks('sally_greed');
     if (greedStacks > 0) {
-      healed = st.maxWallHp * 0.12 * greedStacks;
+      healed = st.maxWallHp * 0.08 * greedStacks;
       st.wallHp = Math.min(st.maxWallHp, st.wallHp + healed);
-      for (let i = 0; i < chests; i++) {
-        if (Math.random() < 0.4 * greedStacks) bonusChests += 1;
+      for (let i = 0; i < s.carriedChests; i++) {
+        if (Math.random() < 0.35 * greedStacks) bonusChests += 1;
       }
     }
 
-    const totalChests = chests + bonusChests;
+    const totalChests = s.carriedChests + bonusChests;
     st.chestsCollected += totalChests;
 
-    this.emit('triumph', { kills, chests: totalChests, healed });
+    this.emit('triumph', {
+      generalName: s.general.name,
+      kills: s.tripKills,
+      chests: totalChests,
+      healed,
+      refundPct: Math.round(s.cdRefundPct * 100),
+    });
 
     for (let i = 0; i < totalChests; i++) {
       const label =
-        bonusChests > 0 && i >= chests ? '满载而归 · 额外锦囊！' : '大将凯旋 · 战利品锦囊';
+        bonusChests > 0 && i >= s.carriedChests
+          ? '凯旋修城 · 额外锦囊！'
+          : `${s.general.name}凯旋 · 战利品锦囊`;
       this.queueUpgrade(label, true);
     }
   }
 
-  // ================= Roguelike Choices (with Lv.3 Branches & Synergy Callouts) =================
+  // ================= Enemy General Telegraphing & Cast Execution =================
+
+  updateEnemyGeneralCast(e, dt) {
+    const st = this.state;
+    if (!e.isEnemyGeneral || !e.castType) return;
+
+    if (e.castState === 'broken') {
+      if (e.stunTimer <= 0) e.castState = 'idle';
+      return;
+    }
+
+    if (e.castState === 'charging') {
+      // Vanguard high-speed ramming charge straight down to gate!
+      e.y += 195 * dt;
+      if (Math.random() < dt * 18) {
+        this.spawnParticles(e.x, e.y - 8, '#ff6b42', 2, 45, 3.2);
+      }
+      if (e.y >= this.wallY - e.radius - 16) {
+        e.castState = 'idle';
+        e.castCd = e.castInterval;
+        e.y = Math.max(80, this.wallY - 105); // Bounce back after impact
+        this.damageWall(255, true, e.x);
+      }
+      return;
+    }
+
+    if (e.castState === 'telegraph') {
+      e.castTimer -= dt;
+      if (e.castTimer <= 0) {
+        this.executeEnemyGeneralSkill(e);
+      }
+      return;
+    }
+
+    // Idle state: start telegraphing once on battlefield
+    if (e.y >= 88) {
+      e.castCd -= dt;
+      if (e.castCd <= 0) {
+        e.castState = 'telegraph';
+        e.castTimer = e.castTelegraphMax;
+        this.emit('sfx', { name: 'enemyCastWarn' });
+        const counterGen = GENERALS.find((g) => g.id === e.counterGeneralId);
+        this.emit('alert', {
+          text: `⚠ ${e.name}蓄力【${e.castName}】！拍【${counterGen ? counterGen.name : '主将'}】破招！`,
+          urgent: true,
+          duration: 3.3,
+        });
+      }
+    }
+  }
+
+  executeEnemyGeneralSkill(e) {
+    const st = this.state;
+    e.castTimer = 0;
+
+    if (e.castType === 'charge') {
+      e.castState = 'charging';
+      this.addFloatText(e.x, e.y - 26, '🔥 裂门冲锋！', '#ff5242', 15, -40);
+      return;
+    }
+
+    e.castState = 'idle';
+    e.castCd = e.castInterval;
+
+    if (e.castType === 'ritual') {
+      this.addShockwave(e.x, e.y, 210, '#c084fc', 5, 0.55);
+      this.addFloatText(e.x, e.y - 24, '💜 妖风回春！', '#d8b4fe', 15, -45);
+      for (const ally of st.enemies) {
+        if (!ally.dead) {
+          ally.hp = Math.min(ally.maxHp, ally.hp + ally.maxHp * 0.35);
+          ally.hasteTimer = 6.0;
+        }
+      }
+      this.damageWall(125, true, e.x);
+    } else if (e.castType === 'shield') {
+      this.addShockwave(e.x, e.y, 200, '#60a5fa', 5, 0.5);
+      this.addFloatText(e.x, e.y - 24, '🛡 八门金锁盾！', '#93c5fd', 15, -45);
+      for (const ally of st.enemies) {
+        if (!ally.dead && dist(ally.x, ally.y, e.x, e.y) <= 225) {
+          const bonus = ally.isEnemyGeneral
+            ? Math.round(ally.maxHp * 0.3)
+            : Math.round(ally.maxHp * 0.58);
+          ally.shieldHp = Math.min(bonus * 1.4, ally.shieldHp + bonus);
+          ally.maxShieldHp = Math.max(ally.maxShieldHp, ally.shieldHp);
+          ally.hasteTimer = Math.max(ally.hasteTimer, 4.5);
+        }
+      }
+    } else if (e.castType === 'horde') {
+      this.addShockwave(e.x, e.y, 175, '#f59e0b', 5, 0.5);
+      this.addFloatText(e.x, e.y - 28, '📯 死士总攻！', '#ffd25a', 16, -48);
+      for (let i = 0; i < 4; i++) {
+        const mob = this.spawnEnemy('footman', clamp(e.x + rand(-95, 95), 32, this.viewW - 32), e.y + rand(8, 28));
+        if (mob) mob.hasteTimer = 5.5;
+      }
+      for (let i = 0; i < 4; i++) {
+        const mob = this.spawnEnemy('climber', clamp(e.x + rand(-105, 105), 32, this.viewW - 32), e.y + rand(4, 22));
+        if (mob) mob.hasteTimer = 5.5;
+      }
+      for (let i = 0; i < 2; i++) {
+        const mob = this.spawnEnemy('shield', clamp(e.x + rand(-65, 65), 32, this.viewW - 32), e.y + rand(12, 30));
+        if (mob) mob.hasteTimer = 5.0;
+      }
+      this.damageWall(145, true, e.x);
+    }
+  }
+
+  // ================= Roguelike Choices ("请将登城" + Upgrades + Lv.3 Branches) =================
 
   queueUpgrade(sourceLabel, isChest = false) {
     const st = this.state;
@@ -1291,51 +1637,53 @@ export class SiegeEngine {
   buildUpgradeChoices(isChest = false) {
     const st = this.state;
     const pool = [];
-    const hasEmptySlot = st.slots.some((s) => s === null);
-    const arrowSlot = this.getSlotById('arrows');
 
-    for (const key of Object.keys(SIEGE_SKILLS)) {
-      const def = SIEGE_SKILLS[key];
-      const slot = this.getSlotById(key);
-      if (!slot && hasEmptySlot) {
-        const synCallout = this.getPotentialSynergyLabel(key);
+    for (const slot of st.roster) {
+      const g = slot.general;
+      const def = SIEGE_SKILLS[slot.skillId];
+
+      if (!slot.unlocked) {
+        // Recruit new General onto the wall ("请将登城") — immediately unlocks garrison skill + Ready Sally!
+        const synCallout = this.getPotentialSynergyLabel(slot.skillId);
         pool.push({
-          kind: 'siege_new',
-          id: key,
-          icon: def.icon,
-          title: `架设【${def.name}】`,
-          tag: synCallout ? '新器械 · 羁绊' : '新器械',
-          tagClass: synCallout ? 'evo' : 'siege',
+          kind: 'recruit_general',
+          generalId: g.id,
+          id: slot.skillId,
+          icon: g.icon,
+          title: `请将登城【${g.name}】`,
+          tag: `破招:${g.counterLabel}`,
+          tagClass: 'evo',
           desc: def.levelDesc[0],
-          syn: synCallout || def.synergyDesc,
-          weight: synCallout ? 2.5 : st.level <= 2 ? 1.85 : 2.0,
+          syn: synCallout || `独立CD出征 · ${g.roleTag}`,
+          weight: st.level <= 4 ? 3.2 : 2.6,
         });
-      } else if (slot && slot.level === 2 && def.branches) {
-        // Lv.3 Branch Specialization! Offer both distinct paths in pool
+      } else if (slot.skillLevel === 2 && def.branches) {
         for (const br of Object.values(def.branches)) {
           pool.push({
             kind: 'siege_branch',
-            id: key,
+            generalId: g.id,
+            id: slot.skillId,
             branchId: br.id,
             icon: br.icon,
-            title: `${def.name} Lv.3 · ${br.name}`,
+            title: `${g.name}·${br.name} (Lv.3)`,
             tag: '分支进化',
             tagClass: 'evo',
             desc: br.desc,
             syn: def.synergyDesc,
-            weight: 2.1,
+            weight: 2.0,
           });
         }
-      } else if (slot && slot.level < def.maxLevel) {
-        const nextLv = slot.level + 1;
+      } else if (slot.skillLevel < def.maxLevel) {
+        const nextLv = slot.skillLevel + 1;
         const isEvo = nextLv === def.maxLevel;
-        const earlyArrowBoost = key === 'arrows' && slot.level === 1 ? 3.2 : 1.75;
+        const earlyArrowBoost = slot.skillId === 'arrows' && slot.skillLevel === 1 ? 3.0 : 1.65;
         pool.push({
           kind: 'siege_up',
-          id: key,
+          generalId: g.id,
+          id: slot.skillId,
           icon: def.icon,
-          title: isEvo ? `超武进化【${def.evoName}】` : `${def.name} Lv.${nextLv}`,
-          tag: isEvo ? '超武进化' : '器械强化',
+          title: isEvo ? `${g.name}超武【${def.evoName}】` : `${g.name}·${def.name} Lv.${nextLv}`,
+          tag: isEvo ? '超武进化' : '驻城强化',
           tagClass: isEvo ? 'evo' : 'siege',
           desc: def.levelDesc[nextLv - 1],
           syn: def.synergyDesc,
@@ -1352,11 +1700,11 @@ export class SiegeEngine {
           id: su.id,
           icon: su.icon,
           title: `${su.name}${stacks > 0 ? ` +${stacks + 1}` : ''}`,
-          tag: '出军强化',
+          tag: '四将共享',
           tagClass: 'sally',
           desc: su.desc,
           syn: su.synergyDesc,
-          weight: isChest ? 1.85 : 1.1,
+          weight: isChest ? 1.75 : 1.05,
         });
       }
     }
@@ -1370,8 +1718,8 @@ export class SiegeEngine {
           title: '加固城防',
           tag: '城防补给',
           tagClass: 'siege',
-          desc: '立即恢复 25% 城墙耐久，并立即重置【出军】冷却！',
-          syn: '立刻再战一轮！',
+          desc: '恢复 25% 城墙耐久，并立即重置全体主将出征冷却！',
+          syn: '全军再战！',
           weight: 1,
         },
         {
@@ -1381,8 +1729,8 @@ export class SiegeEngine {
           title: '三军振奋',
           tag: '战术补给',
           tagClass: 'sally',
-          desc: '立即刷新【出军】冷却，并令大将本局攻击力永久 +20%',
-          syn: '立即破阵！',
+          desc: '立即重置全体主将冷却，四将攻击力永久 +18%！',
+          syn: '全军齐出！',
           weight: 1,
         }
       );
@@ -1391,10 +1739,14 @@ export class SiegeEngine {
     const chosen = [];
     const temp = [...pool];
 
-    // Guarantee Lv.1 -> Lv.2 arrows option on first level up so player feels the 1->2 jump!
-    if (arrowSlot && arrowSlot.level === 1 && st.level === 2) {
-      const idx = temp.findIndex((i) => i.kind === 'siege_up' && i.id === 'arrows');
-      if (idx !== -1) chosen.push(temp.splice(idx, 1)[0]);
+    // First level-up (Lv.2): guarantee at least 1 recruit option + Lv.2 arrows option for crisp flow!
+    if (st.level === 2) {
+      const arrowUp = temp.findIndex((i) => i.kind === 'siege_up' && i.id === 'arrows');
+      if (arrowUp !== -1) chosen.push(temp.splice(arrowUp, 1)[0]);
+      // Prefer recruiting the stage's early counter general (e.g. Zhang Fei in Stage 1, Zhou Yu in Stage 2)
+      const preferId = st.stage.index === 2 ? 'zhouyu' : 'zhangfei';
+      const recIdx = temp.findIndex((i) => i.kind === 'recruit_general' && i.generalId === preferId);
+      if (recIdx !== -1) chosen.push(temp.splice(recIdx, 1)[0]);
     }
 
     while (chosen.length < 3 && temp.length > 0) {
@@ -1447,39 +1799,61 @@ export class SiegeEngine {
     const opt = st.currentChoices[idx];
     if (!opt) return false;
 
-    if (opt.kind === 'siege_new') {
-      const emptyIdx = st.slots.findIndex((s) => s === null);
-      if (emptyIdx !== -1) {
-        st.slots[emptyIdx] = { id: opt.id, level: 1, branch: null, cd: 0.35, maxCd: 1, fireFlash: 0 };
+    if (opt.kind === 'recruit_general') {
+      const slot = this.getSlot(opt.generalId);
+      if (slot && !slot.unlocked) {
+        slot.unlocked = true;
+        slot.skillLevel = 1;
+        slot.garrisonCd = 0.35;
+        slot.sallyStatus = 'ready'; // Immediately ready to sally & parry!
+        slot.sallyCd = 0;
+        slot.maxSallyCd = this.getGeneralMaxCd(slot.general);
+        this.emit('alert', {
+          text: `⚑ ${slot.general.name}登城就位！点击令旗即可独立出征【${slot.general.counterLabel}】！`,
+          urgent: false,
+          duration: 3.6,
+        });
+        this.recomputeSynergies();
       }
-      this.recomputeSynergies();
     } else if (opt.kind === 'siege_branch') {
-      const slot = this.getSlotById(opt.id);
+      const slot = this.getSlot(opt.generalId);
       if (slot) {
-        slot.level = 3;
+        slot.skillLevel = 3;
         slot.branch = opt.branchId;
-        slot.cd = Math.min(slot.cd, 0.25);
+        slot.garrisonCd = Math.min(slot.garrisonCd, 0.25);
       }
     } else if (opt.kind === 'siege_up') {
-      const slot = this.getSlotById(opt.id);
+      const slot = this.getSlot(opt.generalId);
       if (slot) {
-        slot.level = Math.min(SIEGE_SKILLS[opt.id].maxLevel, slot.level + 1);
-        slot.cd = Math.min(slot.cd, 0.25);
+        slot.skillLevel = Math.min(SIEGE_SKILLS[slot.skillId].maxLevel, slot.skillLevel + 1);
+        slot.garrisonCd = Math.min(slot.garrisonCd, 0.25);
       }
     } else if (opt.kind === 'sally_up') {
       st.sallyUpgrades[opt.id] = (st.sallyUpgrades[opt.id] || 0) + 1;
-      st.sally.maxCd = this.getSallyMaxCd();
-      if (st.sally.status === 'cooling') {
-        st.sally.cd = Math.min(st.sally.cd, st.sally.maxCd);
+      for (const slot of st.roster) {
+        if (slot.unlocked) {
+          slot.maxSallyCd = this.getGeneralMaxCd(slot.general);
+          if (slot.sallyStatus === 'cooling') {
+            slot.sallyCd = Math.min(slot.sallyCd, slot.maxSallyCd);
+          }
+        }
       }
     } else if (opt.kind === 'wall_heal') {
       st.wallHp = Math.min(st.maxWallHp, st.wallHp + st.maxWallHp * 0.25);
-      st.sally.cd = 0;
-      if (st.sally.status === 'cooling') st.sally.status = 'ready';
+      for (const slot of st.roster) {
+        if (slot.unlocked && slot.sallyStatus === 'cooling') {
+          slot.sallyCd = 0;
+          slot.sallyStatus = 'ready';
+        }
+      }
     } else if (opt.kind === 'instant_sally') {
-      st.sally.cd = 0;
-      if (st.sally.status === 'cooling') st.sally.status = 'ready';
-      st.general.baseDamage = Math.round(st.general.baseDamage * 1.2);
+      for (const slot of st.roster) {
+        slot.general.baseDamage = Math.round(slot.general.baseDamage * 1.18);
+        if (slot.unlocked && slot.sallyStatus === 'cooling') {
+          slot.sallyCd = 0;
+          slot.sallyStatus = 'ready';
+        }
+      }
     }
 
     this.emit('slotsChanged');
@@ -1494,15 +1868,20 @@ export class SiegeEngine {
     const st = this.state;
     if (st.mode !== 'playing') return;
 
+    // Brief tactile hitstop freeze-frame on counter-parry!
+    if (st.hitstop > 0) {
+      st.hitstop = Math.max(0, st.hitstop - dt);
+      if (st.shake > 0) st.shake = Math.max(0, st.shake - dt * 20);
+      return;
+    }
+
     st.time += dt;
     if (st.shake > 0) st.shake = Math.max(0, st.shake - dt * 28);
     if (st.wallFlash > 0) st.wallFlash = Math.max(0, st.wallFlash - dt * 3);
 
-    // Dusk atmosphere smooth fade when Boss arrives
     const wantDusk = st.bossSpawned || st.stage.theme === 'ember' ? (st.bossSpawned ? 1 : 0.32) : 0;
     st.duskAlpha += (wantDusk - st.duskAlpha) * Math.min(1, dt * 1.2);
 
-    // 15s Telemetry snapshot for Flow Sparkline & diagnostics
     if (st.time >= st.nextTelemetryAt) {
       st.nextTelemetryAt += 15;
       st.telemetry.push({
@@ -1531,7 +1910,6 @@ export class SiegeEngine {
       }
     }
 
-    // Continuous ambient stream matched to stage profile: calm early, thrilling siege surges late
     st.spawnTimer -= dt;
     if (st.spawnTimer <= 0) {
       const progress = clamp(st.time / STAGE_DURATION, 0, 1);
@@ -1539,7 +1917,7 @@ export class SiegeEngine {
         st.spawnTimer = 1.9;
         this.spawnEnemy(st.stage.id === 'stage_3' && Math.random() < 0.35 ? 'climber' : 'footman');
       } else {
-        st.spawnTimer = Math.max(0.5, 1.48 - progress * 0.96);
+        st.spawnTimer = Math.max(0.52, 1.5 - progress * 0.94);
         const batch = progress < 0.32 ? 2 : progress < 0.68 ? 3 : 4;
         const prof = st.stage.spawnProfile;
         for (let i = 0; i < batch; i++) {
@@ -1551,14 +1929,15 @@ export class SiegeEngine {
       }
     }
 
-    this.updateSiegeSkills(dt);
-    this.updateSally(dt);
+    this.updateGarrisonWeapons(dt);
+    this.updateAllSallies(dt);
     this.updateProjectiles(dt);
     this.updateEnemies(dt);
     this.updateChests(dt);
     this.updateEffects(dt);
 
-    if (st.mode === 'playing' && st.time >= STAGE_DURATION + 42 && (!st.bossRef || st.bossRef.dead)) {
+    // Hold-the-city victory fallback if survived full duration and boss is down
+    if (st.mode === 'playing' && st.time >= STAGE_DURATION + 45 && (!st.bossRef || st.bossRef.dead)) {
       this.endBattle(true);
     }
   }
@@ -1573,7 +1952,6 @@ export class SiegeEngine {
       a.life -= dt;
       let remove = a.life <= 0 || a.x < -30 || a.x > this.viewW + 30 || a.y < 10;
 
-      // Cross-slot Synergy: Flaming arrow flying into oil pool triggers mini blast!
       if (!remove && a.flaming) {
         for (const pool of st.oilPools) {
           if (!pool.arrowBurstCd && dist(a.x, a.y, pool.x, pool.y) <= pool.radius * 0.75) {
@@ -1726,7 +2104,6 @@ export class SiegeEngine {
           }
         }
 
-        // Cross-slot Synergy: 焦土轰炸 (oil + catapult) spawns burning oil patch on landing!
         if (b.scorchedOil) {
           st.oilPools.push({
             x: b.tx,
@@ -1773,6 +2150,7 @@ export class SiegeEngine {
       if (e.hitFlash > 0) e.hitFlash = Math.max(0, e.hitFlash - dt);
       if (e.arrowMark > 0) e.arrowMark = Math.max(0, e.arrowMark - dt);
       if (e.stunTimer > 0) e.stunTimer = Math.max(0, e.stunTimer - dt);
+      if (e.hasteTimer > 0) e.hasteTimer = Math.max(0, e.hasteTimer - dt);
       if (e.slowTimer > 0) {
         e.slowTimer = Math.max(0, e.slowTimer - dt);
         if (e.slowTimer <= 0) e.slowStrength = 0.52;
@@ -1780,7 +2158,6 @@ export class SiegeEngine {
       if (e.armorBreak > 0) e.armorBreak = Math.max(0, e.armorBreak - dt);
       if (e.ramSlamRecoil > 0) e.ramSlamRecoil = Math.max(0, e.ramSlamRecoil - dt * 4);
 
-      // Parabolic Knockback Air Physics (tumble & land dust!)
       if (e.airZ > 0 || e.vz > 0) {
         e.airZ += e.vz * dt;
         e.vz -= 460 * dt;
@@ -1795,7 +2172,6 @@ export class SiegeEngine {
         continue;
       }
 
-      // Damaged wood siege / Boss emits smoke & embers below 55% HP
       if ((e.isWoodSiege || e.isBoss) && e.hp / e.maxHp < 0.55 && Math.random() < dt * 7) {
         this.spawnParticles(
           e.x + rand(-12, 12),
@@ -1809,7 +2185,14 @@ export class SiegeEngine {
 
       if (e.stunTimer > 0) continue;
 
-      const spdFactor = e.slowTimer > 0 ? e.slowStrength : 1;
+      // Enemy General Cast Logic
+      if (e.isEnemyGeneral) {
+        this.updateEnemyGeneralCast(e, dt);
+        if (st.mode !== 'playing') return;
+        if (e.castState === 'telegraph' || e.castState === 'charging') continue;
+      }
+
+      const spdFactor = (e.slowTimer > 0 ? e.slowStrength : 1) * (e.hasteTimer > 0 ? 1.38 : 1);
 
       if (e.isSupply) {
         e.x += e.vx * spdFactor * dt;
@@ -1821,21 +2204,8 @@ export class SiegeEngine {
         continue;
       }
 
-      if (e.isDrum) {
-        if (e.y < e.stopY) {
-          e.y += e.baseSpeed * spdFactor * dt;
-        } else {
-          e.drumPulseCd -= dt;
-          if (e.drumPulseCd <= 0) {
-            e.drumPulseCd = 2.8;
-            this.addShockwave(e.x, e.y, 130, '#e04f3e', 3, 0.5);
-            for (const ally of st.enemies) {
-              if (!ally.dead && ally !== e && dist(ally.x, ally.y, e.x, e.y) <= 135) {
-                ally.hp = Math.min(ally.maxHp, ally.hp + ally.maxHp * 0.09);
-              }
-            }
-          }
-        }
+      // Backline Strategist stops in upper third to cast rituals
+      if (e.castType === 'ritual' && e.stopY && e.y >= e.stopY) {
         continue;
       }
 
@@ -1845,9 +2215,7 @@ export class SiegeEngine {
         const gatePull = (this.viewW / 2 - e.x) * 0.07 * dt;
         e.x = clamp(e.x + gatePull, 24, this.viewW - 24);
       } else {
-        // Reached the wall! Distinct Siege Crisis Mechanics:
         if (e.isClimber) {
-          // Ladder Climber scales the battlements!
           e.climbing = true;
           if (e.climbProgress < 1) {
             e.climbProgress = Math.min(1, e.climbProgress + dt * 0.34 * spdFactor);
@@ -1855,7 +2223,6 @@ export class SiegeEngine {
             this.damageWall(e.wallDps * dt, false, e.x);
           }
         } else if (e.ramSlamDmg > 0) {
-          // Battering Ram / Boss winds up and SLAMS the gate violently!
           e.ramCharge += (dt * spdFactor) / e.ramSlamCd;
           if (e.ramCharge >= 1) {
             e.ramCharge = 0;
@@ -1932,8 +2299,9 @@ export class SiegeEngine {
 
   getTensionLevel() {
     const st = this.state;
-    if (st.sally.status === 'burst' || st.sally.status === 'active') return 'sally';
+    if (st.activeSallies.some((s) => s.status === 'burst' || s.status === 'active')) return 'sally';
     if (st.bossSpawned || st.wallHp / st.maxWallHp < 0.4) return 'crisis';
+    if (this.getCounterOpportunities().size > 0) return 'crisis';
     let nearWall = 0;
     for (const e of st.enemies) {
       if (!e.dead && !e.isSupply && e.y > this.wallY - 125) nearWall++;

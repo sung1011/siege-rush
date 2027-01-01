@@ -217,6 +217,21 @@ class SoundEngine {
     if (!this.canPlay('rally', 90)) return;
     this.playTone(620, 880, 0.11, 'triangle', 0.07);
   }
+
+  enemyCastWarn() {
+    if (!this.canPlay('warn', 260)) return;
+    this.playTone(170, 220, 0.24, 'sawtooth', 0.065, 0);
+    this.playTone(220, 155, 0.28, 'sawtooth', 0.06, 0.16);
+  }
+
+  parryCounter() {
+    if (!this.canPlay('parry', 140)) return;
+    // Crisp steel parry clang + heroic chime burst!
+    this.playTone(1040, 1560, 0.14, 'triangle', 0.14, 0);
+    this.playTone(520, 110, 0.22, 'sine', 0.16, 0);
+    this.playNoise(0.12, 3200, 0.11, 0);
+    this.playTone(880, 1318, 0.26, 'triangle', 0.11, 0.08);
+  }
 }
 
 export const sfx = new SoundEngine();

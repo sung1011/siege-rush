@@ -482,9 +482,18 @@ export class BattleRenderer {
       ctx.restore();
     }
 
-    // 4. Rally Redirect Command Beacon (出军点地军令旗)
-    if (state.sally.status === 'active' && state.sally.rallyOrder) {
-      this.drawRallyBeacon(ctx, state.sally, state.sally.rallyOrder, now);
+    // 4. Rally Redirect Command Beacons for all active Generals
+    for (const s of state.activeSallies) {
+      if (s.status === 'active' && s.rallyOrder) {
+        this.drawRallyBeacon(ctx, s, s.rallyOrder, now);
+      }
+    }
+
+    // 4b. Enemy General Cast Telegraphs (ground lanes, rune circles, aegis domes, warhorn waves)
+    for (const e of state.enemies) {
+      if (!e.dead && e.isEnemyGeneral && (e.castState === 'telegraph' || e.castState === 'charging')) {
+        this.drawEnemyTelegraph(ctx, e, now);
+      }
     }
 
     // 5. Craters & Oil Pools
@@ -552,9 +561,9 @@ export class BattleRenderer {
     for (const ch of state.chests) this.drawChest(ctx, ch, now);
     for (const lg of state.logs) this.drawRollingLog(ctx, lg);
 
-    // 9. Grounded Hoofbeat Dust Puffs behind Cavalry
-    if (state.sally.trail.length > 0) {
-      for (const pt of state.sally.trail) {
+    // 9. Grounded Hoofbeat Dust Puffs behind all active Generals
+    for (const s of state.activeSallies) {
+      for (const pt of s.trail) {
         const a = clamp(pt.life / pt.maxLife, 0, 1);
         const expand = 1 + (1 - a) * 0.9;
         ctx.fillStyle = pt.flame
@@ -566,7 +575,12 @@ export class BattleRenderer {
       }
     }
 
-    // 10. Depth-Sorted Enemies & Cavalry Force (Non-climbing units behind wall)
+    // 9b. Dual-General Resonance Arc when 2 Generals fight outside simultaneously!
+    if (state.activeSallies.length >= 2) {
+      this.drawDualGeneralLink(ctx, state.activeSallies[0], state.activeSallies[1], now);
+    }
+
+    // 10. Depth-Sorted Enemies & Cavalry Forces (Non-climbing units behind wall)
     const drawables = [];
     const climbingUnits = [];
     for (const e of state.enemies) {
@@ -574,20 +588,18 @@ export class BattleRenderer {
       if (e.climbing) climbingUnits.push(e);
       else drawables.push({ y: e.y, kind: 'enemy', ref: e });
     }
-    if (
-      state.sally.status === 'burst' ||
-      state.sally.status === 'active' ||
-      state.sally.status === 'retreat'
-    ) {
-      for (const r of state.sally.retinue) drawables.push({ y: r.y, kind: 'retinue', ref: r });
-      drawables.push({ y: state.sally.y, kind: 'general', ref: state.sally });
+    for (const s of state.activeSallies) {
+      for (const r of s.retinue) {
+        drawables.push({ y: r.y, kind: 'retinue', ref: r, general: s.general });
+      }
+      drawables.push({ y: s.y, kind: 'general', ref: s, general: s.general });
     }
     drawables.sort((a, b) => a.y - b.y);
 
     for (const item of drawables) {
       if (item.kind === 'enemy') this.drawEnemy(ctx, item.ref, now);
-      else if (item.kind === 'retinue') this.drawRetinueRider(ctx, item.ref, state.general, now);
-      else this.drawGeneralHero(ctx, state.sally, state.general, now);
+      else if (item.kind === 'retinue') this.drawRetinueRider(ctx, item.ref, item.general, now);
+      else this.drawGeneralHero(ctx, item.ref, item.general, now);
     }
 
     // 11. Slash Arcs
@@ -661,6 +673,16 @@ export class BattleRenderer {
       ctx.fill();
     }
 
+    // 15b. Parry Counter Hitstop Flash Vignette!
+    if (state.hitstop > 0) {
+      const flashA = clamp(state.hitstop / 0.13, 0, 1) * 0.28;
+      const g = ctx.createRadialGradient(W / 2, H * 0.45, 40, W / 2, H * 0.45, W * 0.85);
+      g.addColorStop(0, `rgba(255, 244, 188, ${flashA * 0.85})`);
+      g.addColorStop(1, `rgba(255, 185, 62, ${flashA * 1.2})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
+
     // 16. Floating Combat Numbers
     for (const ft of state.floatTexts) {
       const alpha = clamp(ft.life / (ft.maxLife * 0.6), 0, 1);
@@ -680,6 +702,139 @@ export class BattleRenderer {
       ctx.restore();
     }
 
+    ctx.restore();
+  }
+
+  drawDualGeneralLink(ctx, s1, s2, now) {
+    const mx = (s1.x + s2.x) / 2;
+    const my = (s1.y + s2.y) / 2 - 10;
+    const pulse = 0.55 + Math.sin(now * 10) * 0.35;
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 224, 102, ${0.42 + pulse * 0.35})`;
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([8, 6]);
+    ctx.lineDashOffset = -now * 42;
+    ctx.beginPath();
+    ctx.moveTo(s1.x, s1.y + 6);
+    ctx.quadraticCurveTo(mx, my, s2.x, s2.y + 6);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Compact midpoint emblem only when generals have clear separation
+    if (Math.hypot(s2.x - s1.x, s2.y - s1.y) >= 76) {
+      ctx.fillStyle = 'rgba(54, 24, 10, 0.86)';
+      ctx.strokeStyle = '#ffe375';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(mx - 28, my - 10, 56, 15, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '900 9px "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffe885';
+      ctx.fillText('双将合击', mx, my + 1);
+    }
+    ctx.restore();
+  }
+
+  drawEnemyTelegraph(ctx, e, now) {
+    const prog =
+      e.castState === 'charging'
+        ? 1
+        : clamp(1 - e.castTimer / Math.max(0.1, e.castTelegraphMax), 0, 1);
+    const pulse = 0.5 + Math.sin(now * 18) * 0.5;
+
+    ctx.save();
+    if (e.castType === 'charge') {
+      // Crimson straight-down ramming corridor to the city wall!
+      const laneW = 46;
+      const laneTop = e.y;
+      const laneH = Math.max(20, this.wallY - 12 - laneTop);
+      const grad = ctx.createLinearGradient(0, laneTop, 0, this.wallY - 12);
+      grad.addColorStop(0, `rgba(225, 42, 32, ${0.18 + prog * 0.25})`);
+      grad.addColorStop(1, `rgba(255, 58, 38, ${0.32 + prog * 0.35})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(e.x - laneW / 2, laneTop, laneW, laneH);
+
+      // Growing inner fill showing exact launch timing
+      ctx.fillStyle = `rgba(255, 96, 56, ${0.22 + pulse * 0.16})`;
+      ctx.fillRect(e.x - laneW / 2, laneTop, laneW, laneH * prog);
+
+      ctx.strokeStyle = `rgba(255, 118, 92, ${0.7 + pulse * 0.3})`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 5]);
+      ctx.strokeRect(e.x - laneW / 2, laneTop, laneW, laneH);
+      ctx.setLineDash([]);
+
+      // Scrolling crimson chevrons pointing toward gate
+      ctx.strokeStyle = 'rgba(255, 224, 150, 0.85)';
+      ctx.lineWidth = 2.4;
+      const scroll = (now * 95) % 36;
+      for (let cy = laneTop + scroll; cy < this.wallY - 22; cy += 36) {
+        ctx.beginPath();
+        ctx.moveTo(e.x - 11, cy - 6);
+        ctx.lineTo(e.x, cy + 5);
+        ctx.lineTo(e.x + 11, cy - 6);
+        ctx.stroke();
+      }
+    } else if (e.castType === 'ritual') {
+      // Rotating violet spell circle around Strategist
+      const r = 46 + prog * 28;
+      ctx.translate(e.x, e.y + 4);
+      ctx.fillStyle = `rgba(168, 85, 247, ${0.16 + prog * 0.18})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r, r * 0.68, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(216, 180, 254, ${0.65 + pulse * 0.35})`;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r, r * 0.68, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.rotate(now * 2.8);
+      ctx.strokeStyle = 'rgba(233, 213, 255, 0.72)';
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * (r * 0.45), Math.sin(a) * (r * 0.32));
+        ctx.lineTo(Math.cos(a) * (r * 0.92), Math.sin(a) * (r * 0.62));
+        ctx.stroke();
+      }
+    } else if (e.castType === 'shield') {
+      // Expanding cobalt hexagonal aegis zone around Bulwark
+      const r = 56 + prog * 115;
+      ctx.translate(e.x, e.y + 4);
+      ctx.fillStyle = `rgba(59, 130, 246, ${0.12 + prog * 0.14})`;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r, r * 0.68, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(147, 197, 253, ${0.7 + pulse * 0.3})`;
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2 + now * 0.6;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r * 0.68;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    } else if (e.castType === 'horde') {
+      // Expanding golden-crimson warhorn sound rings from Warlord
+      for (let k = 0; k < 2; k++) {
+        const ringT = (now * 1.4 + k * 0.5) % 1;
+        const r = 42 + ringT * 115;
+        ctx.strokeStyle = `rgba(255, 196, 68, ${(1 - ringT) * 0.85})`;
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.ellipse(e.x, e.y + 6, r, r * 0.65, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 
@@ -840,16 +995,16 @@ export class BattleRenderer {
       ctx.fillRect(x, wallY - 9, merlonW, 2);
     }
 
-    // 2. Dynamic Mounted Siege Equipment on Parapet
-    if (state) {
-      const slots = state.slots;
-      const hasArrows = slots.find((s) => s && s.id === 'arrows');
-      const hasLogs = slots.find((s) => s && s.id === 'logs');
-      const hasOil = slots.find((s) => s && s.id === 'oil');
-      const hasCatapult = slots.find((s) => s && s.id === 'catapult');
+    // 2. Dynamic Mounted Siege Equipment & Garrisoned General Crests on Parapet
+    if (state && state.roster) {
+      const roster = state.roster;
+      const hasArrows = roster.find((r) => r.unlocked && r.skillId === 'arrows');
+      const hasLogs = roster.find((r) => r.unlocked && r.skillId === 'logs');
+      const hasOil = roster.find((r) => r.unlocked && r.skillId === 'oil');
+      const hasCatapult = roster.find((r) => r.unlocked && r.skillId === 'catapult');
 
       if (hasArrows) {
-        const archerCount = hasArrows.level >= 4 ? 4 : hasArrows.level >= 2 ? 2 : 1;
+        const archerCount = hasArrows.skillLevel >= 4 ? 4 : hasArrows.skillLevel >= 2 ? 2 : 1;
         const positions =
           archerCount === 1
             ? [gateLeft - 22]
@@ -857,7 +1012,7 @@ export class BattleRenderer {
               ? [gateLeft - 22, gateLeft + gateW + 22]
               : [gateLeft - 42, gateLeft - 20, gateLeft + gateW + 20, gateLeft + gateW + 42];
         for (const ax of positions) {
-          this.drawWallArcher(ctx, ax, wallY - 6, hasArrows.fireFlash > 0, hasArrows.level >= 5);
+          this.drawWallArcher(ctx, ax, wallY - 6, hasArrows.fireFlash > 0, hasArrows.skillLevel >= 5);
         }
       }
 
@@ -865,7 +1020,7 @@ export class BattleRenderer {
         const lx = gateLeft - 56;
         ctx.fillStyle = '#543518';
         ctx.fillRect(lx - 15, wallY - 6, 30, 8);
-        ctx.fillStyle = hasLogs.level >= 5 ? '#c4521c' : '#8d5b2d';
+        ctx.fillStyle = hasLogs.skillLevel >= 5 ? '#c4521c' : '#8d5b2d';
         ctx.beginPath();
         ctx.roundRect(lx - 13, wallY - 12, 26, 7, 3);
         ctx.fill();
@@ -893,11 +1048,34 @@ export class BattleRenderer {
         ctx.moveTo(cx, wallY + 4);
         ctx.lineTo(cx, wallY - (hasCatapult.fireFlash > 0 ? 18 : 10));
         ctx.stroke();
-        ctx.fillStyle = hasCatapult.level >= 5 ? '#ff7c2b' : '#8d8071';
+        ctx.fillStyle = hasCatapult.skillLevel >= 5 ? '#ff7c2b' : '#8d8071';
         ctx.beginPath();
         ctx.arc(cx, wallY - (hasCatapult.fireFlash > 0 ? 18 : 10), 4.5, 0, Math.PI * 2);
         ctx.fill();
       }
+
+      // Small garrison crest medallions along the lower wall stone face for each recruited General
+      const crestX = [gateLeft - 74, gateLeft - 38, gateLeft + gateW + 38, gateLeft + gateW + 74];
+      roster.forEach((slot, idx) => {
+        if (!slot.unlocked) return;
+        const cx = crestX[idx];
+        const cy = wallY + 34;
+        const out = slot.sallyStatus === 'active';
+        ctx.save();
+        ctx.globalAlpha = out ? 0.35 : 0.94;
+        ctx.fillStyle = slot.general.color;
+        ctx.strokeStyle = slot.sallyStatus === 'ready' ? '#ffe57f' : '#a88c62';
+        ctx.lineWidth = slot.sallyStatus === 'ready' ? 2 : 1.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '900 10px "Noto Serif SC", serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#fff6de';
+        ctx.fillText(slot.general.name[1] || slot.general.name[0], cx, cy + 3.5);
+        ctx.restore();
+      });
     }
 
     // 3. Corner Watchtowers with Pagoda Roofs & Fluttering Banners
@@ -1032,10 +1210,19 @@ export class BattleRenderer {
 
     // Anchored Ground Shadow (shrinks while knocked airborne!)
     const shScale = clamp(1 - e.airZ / 110, 0.48, 1);
-    ctx.fillStyle = 'rgba(32, 20, 10, 0.3)';
+    ctx.fillStyle = 'rgba(32, 20, 10, 0.32)';
     ctx.beginPath();
-    ctx.ellipse(0, e.radius * 0.78, e.radius * 0.95 * shScale, e.radius * 0.45 * shScale, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, e.radius * 0.78, e.radius * 0.98 * shScale, e.radius * 0.46 * shScale, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Violet Haste Aura from Strategist Ritual
+    if (e.hasteTimer > 0) {
+      ctx.strokeStyle = `rgba(192, 132, 252, ${0.55 + Math.sin(now * 14) * 0.25})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.ellipse(0, e.radius * 0.65, e.radius * 1.15, e.radius * 0.52, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Airborne elevation + tumble rotation!
     ctx.save();
@@ -1043,11 +1230,25 @@ export class BattleRenderer {
     if (airborne) ctx.rotate(e.rot);
 
     if (e.isSupply) this.drawSupplyWagon(ctx, e, hit, now);
-    else if (e.isDrum) this.drawDrumCart(ctx, e, hit, now);
     else if (e.isWoodSiege) this.drawSiegeVehicle(ctx, e, hit, now);
+    else if (e.isEnemyGeneral) this.drawEnemyGeneral(ctx, e, hit, stride, now);
     else this.drawInfantryUnit(ctx, e, hit, stride);
 
     ctx.restore();
+
+    // Radiant Cobalt Shield Dome (granted by Enemy Bulwark!)
+    if (e.shieldHp > 0) {
+      ctx.save();
+      const pulse = 0.7 + Math.sin(now * 10 + e.x) * 0.2;
+      ctx.fillStyle = `rgba(59, 130, 246, ${0.18 * pulse})`;
+      ctx.strokeStyle = `rgba(147, 197, 253, ${0.85 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, -e.airZ - 2, e.radius + 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Ram Charge Slam Telegraph Bar
     if (e.ramCharge > 0.04) {
@@ -1058,8 +1259,51 @@ export class BattleRenderer {
       ctx.fillRect(-bw / 2, e.radius + 7, bw * clamp(e.ramCharge, 0, 1), 5);
     }
 
+    // Enemy General Overhead Telegraph Callout + Progress Bar!
+    if (e.isEnemyGeneral && (e.castState === 'telegraph' || e.castState === 'charging')) {
+      const prog =
+        e.castState === 'charging'
+          ? 1
+          : clamp(1 - e.castTimer / Math.max(0.1, e.castTelegraphMax), 0, 1);
+      const counterNameMap = {
+        zhangliao: '张辽破!',
+        zhangfei: '张飞破!',
+        zhouyu: '周瑜破!',
+        lvbu: '吕布破!',
+      };
+      const tagColor =
+        e.castType === 'charge'
+          ? '#ff4d3d'
+          : e.castType === 'ritual'
+            ? '#c084fc'
+            : e.castType === 'shield'
+              ? '#60a5fa'
+              : '#fbbf24';
+      const label = `⚡${e.castName.slice(0, 4)}·${counterNameMap[e.counterGeneralId] || '破招'}`;
+      const py = -e.radius - 30 - e.airZ;
+      ctx.save();
+      ctx.fillStyle = 'rgba(22, 10, 8, 0.9)';
+      ctx.strokeStyle = tagColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(-48, py - 11, 96, 17, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = tagColor;
+      ctx.globalAlpha = 0.28;
+      ctx.fillRect(-46, py - 9, 92 * prog, 13);
+      ctx.globalAlpha = 1;
+
+      ctx.font = '900 9.5px "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fff7e0';
+      ctx.fillText(label, 0, py + 1);
+      ctx.restore();
+    }
+
     // Status marks above unit
-    if (e.arrowMark > 0) {
+    if (e.arrowMark > 0 && !e.isEnemyGeneral) {
       ctx.fillStyle = '#ffe15c';
       ctx.strokeStyle = '#5c2808';
       ctx.lineWidth = 1.2;
@@ -1076,28 +1320,146 @@ export class BattleRenderer {
     if (e.stunTimer > 0) {
       const a = now * 7;
       for (let k = 0; k < 2; k++) {
-        const sx = Math.cos(a + k * Math.PI) * 9;
-        const sy = -e.radius - 11 - e.airZ + Math.sin(a + k * Math.PI) * 2.5;
+        const sx = Math.cos(a + k * Math.PI) * (e.isEnemyGeneral ? 14 : 9);
+        const sy = -e.radius - 13 - e.airZ + Math.sin(a + k * Math.PI) * 3;
         ctx.fillStyle = '#fff078';
         ctx.beginPath();
-        ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+        ctx.arc(sx, sy, e.isEnemyGeneral ? 3.2 : 2.5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
 
-    if (!e.isBoss && (e.hp < e.maxHp || e.isSupply || e.isDrum || e.isWoodSiege)) {
-      const bw = Math.max(22, e.radius * 1.9);
-      const bh = 4;
-      const by = -e.radius - 10 - e.airZ;
-      ctx.fillStyle = 'rgba(20, 12, 8, 0.8)';
+    if (!e.isBoss && (e.hp < e.maxHp || e.shieldHp > 0 || e.isSupply || e.isWoodSiege || e.isEnemyGeneral)) {
+      const bw = e.isEnemyGeneral ? Math.max(46, e.radius * 2.3) : Math.max(22, e.radius * 1.9);
+      const bh = e.isEnemyGeneral ? 6 : 4;
+      const by = -e.radius - (e.isEnemyGeneral ? 14 : 10) - e.airZ;
+      ctx.fillStyle = 'rgba(20, 12, 8, 0.85)';
       ctx.beginPath();
-      ctx.roundRect(-bw / 2 - 1, by - 1, bw + 2, bh + 2, 2);
+      ctx.roundRect(-bw / 2 - 1, by - 1, bw + 2, bh + 2, 2.5);
       ctx.fill();
-      ctx.fillStyle = e.isSupply ? '#ffd24d' : '#e44234';
+      ctx.fillStyle = e.isSupply ? '#ffd24d' : e.isEnemyGeneral ? '#f04438' : '#e44234';
       ctx.fillRect(-bw / 2, by, bw * clamp(e.hp / e.maxHp, 0, 1), bh);
+      if (e.shieldHp > 0) {
+        const sRatio = clamp(e.shieldHp / Math.max(1, e.maxShieldHp || e.maxHp * 0.5), 0, 1);
+        ctx.fillStyle = '#60a5fa';
+        ctx.fillRect(-bw / 2, by - 2.5, bw * sRatio, 2.5);
+      }
     }
 
     ctx.restore();
+  }
+
+  drawEnemyGeneral(ctx, e, hit, stride, now) {
+    const r = e.radius;
+    const flutter = Math.sin(now * 8 + e.x) * 3;
+
+    // Grounded dark command halo
+    ctx.strokeStyle =
+      e.castState === 'telegraph' || e.castState === 'charging'
+        ? '#ffe066'
+        : e.helmet;
+    ctx.lineWidth = e.castState === 'telegraph' ? 2.8 : 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.55, r * 1.05, r * 0.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Fluttering enemy general war-flag on back
+    ctx.strokeStyle = '#d4b483';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.72, r * 0.2);
+    ctx.lineTo(-r * 0.72, -r * 1.35);
+    ctx.stroke();
+    ctx.fillStyle = e.color;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.72, -r * 1.35);
+    ctx.lineTo(-r * 0.72 - 15, -r * 1.15 + flutter);
+    ctx.lineTo(-r * 0.72, -r * 0.8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Heavy armored cloak & torso
+    ctx.fillStyle = hit ? '#ffffff' : e.color;
+    ctx.strokeStyle = e.helmet;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.86, -r * 0.42, r * 1.72, r * 1.18, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pauldrons
+    ctx.fillStyle = hit ? '#ffffff' : '#2a2224';
+    ctx.strokeStyle = e.helmet;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(-r * 0.78, -r * 0.08, r * 0.36, 0, Math.PI * 2);
+    ctx.arc(r * 0.78, -r * 0.08, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Helmeted head with horned crown
+    ctx.fillStyle = hit ? '#ffffff' : '#261d1c';
+    ctx.strokeStyle = e.helmet;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.38, r * 0.54, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Crown horns
+    ctx.strokeStyle = e.helmet;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.25, -r * 0.86);
+    ctx.lineTo(-r * 0.58, -r * 1.18);
+    ctx.moveTo(r * 0.25, -r * 0.86);
+    ctx.lineTo(r * 0.58, -r * 1.18);
+    ctx.stroke();
+
+    // Signature enemy weapon silhouette
+    if (e.castType === 'charge') {
+      // Heavy crimson charging spear
+      ctx.strokeStyle = '#ffd275';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.78, -r * 0.9);
+      ctx.lineTo(r * 0.78, r * 1.15 + stride * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ff6044';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.78, r * 1.5 + stride * 2);
+      ctx.lineTo(r * 0.52, r * 0.95 + stride * 2);
+      ctx.lineTo(r * 1.04, r * 0.95 + stride * 2);
+      ctx.closePath();
+      ctx.fill();
+    } else if (e.castType === 'ritual') {
+      // Glowing violet strategist staff
+      ctx.strokeStyle = '#c084fc';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.8, r * 0.7);
+      ctx.lineTo(r * 0.8, -r * 1.05);
+      ctx.stroke();
+      ctx.fillStyle = '#f3e8ff';
+      ctx.beginPath();
+      ctx.arc(r * 0.8, -r * 1.12, 4.5 + Math.sin(now * 10) * 1, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (e.castType === 'shield') {
+      // Colossal cobalt tower shield in front
+      ctx.fillStyle = hit ? '#ffffff' : '#254a78';
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.roundRect(-r * 0.92, r * 0.25, r * 1.84, 12, 4);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Center calligraphic general sigil (锋 / 谋 / 壁)
+    ctx.font = '900 12px "Noto Serif SC", serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff5dc';
+    ctx.fillText(e.shortChar || '将', 0, -r * 0.22 + 5);
   }
 
   drawInfantryUnit(ctx, e, hit, stride) {
@@ -1545,7 +1907,7 @@ export class BattleRenderer {
     ctx.font = '900 12px "Noto Serif SC", serif';
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fff9e6';
-    ctx.fillText(g.name[0], 0, -1);
+    ctx.fillText(g.name[1] || g.name[0], 0, -1);
 
     // Signature Weapon with Swing Recoil
     ctx.save();

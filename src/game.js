@@ -1,15 +1,15 @@
-import { GENERALS, META_UPGRADES, SIEGE_SKILLS, STAGES, SYNERGIES } from './config.js';
+import {
+  GENERALS,
+  MAX_ACTIVE_SALLIES,
+  META_UPGRADES,
+  SIEGE_SKILLS,
+  STAGES,
+  SYNERGIES,
+} from './config.js';
 import { sfx } from './audio.js';
 import { BattleRenderer } from './renderer.js';
 import { clamp, SiegeEngine } from './engine.js';
-import {
-  buyMetaUpgrade,
-  loadMeta,
-  recordRunReward,
-  unlockGeneral,
-} from './meta.js';
-
-const RING_CIRCUMFERENCE = 2 * Math.PI * 45;
+import { buyMetaUpgrade, loadMeta, recordRunReward } from './meta.js';
 
 const dom = {
   canvas: document.getElementById('battle-canvas'),
@@ -21,6 +21,7 @@ const dom = {
   hudLevel: document.getElementById('hud-level'),
   hudXpFill: document.getElementById('hud-xp-fill'),
   hudKills: document.getElementById('hud-kills'),
+  hudParries: document.getElementById('hud-parries'),
   hudChests: document.getElementById('hud-chests'),
   btnSpeed: document.getElementById('btn-speed'),
   btnMute: document.getElementById('btn-mute'),
@@ -36,23 +37,19 @@ const dom = {
   heroBannerIcon: document.getElementById('hero-banner-icon'),
   heroBannerName: document.getElementById('hero-banner-name'),
   heroBannerCry: document.getElementById('hero-banner-cry'),
+  counterBanner: document.getElementById('counter-banner'),
+  counterBannerTitle: document.getElementById('counter-banner-title'),
+  counterBannerDetail: document.getElementById('counter-banner-detail'),
   streakBadge: document.getElementById('streak-badge'),
   streakLabel: document.getElementById('streak-label'),
   streakCount: document.getElementById('streak-count'),
   triumphToast: document.getElementById('triumph-toast'),
+  triumphTitle: document.getElementById('triumph-title'),
   triumphDetail: document.getElementById('triumph-detail'),
   synergyBar: document.getElementById('synergy-bar'),
-  skillSlots: document.getElementById('skill-slots'),
-  dockGeneralName: document.getElementById('dock-general-name'),
-  dockRetinueCount: document.getElementById('dock-retinue-count'),
-  dockSynergyHint: document.getElementById('dock-synergy-hint'),
+  fieldSlotsPill: document.getElementById('field-slots-pill'),
   sallyGuide: document.getElementById('sally-guide'),
-  btnSally: document.getElementById('btn-sally'),
-  sallyRingProgress: document.getElementById('sally-ring-progress'),
-  sallyBadge: document.getElementById('sally-badge'),
-  sallyGlyph: document.getElementById('sally-glyph'),
-  sallyLabel: document.getElementById('sally-label'),
-  sallySub: document.getElementById('sally-sub'),
+  generalDock: document.getElementById('general-dock'),
   modalStart: document.getElementById('modal-start'),
   metaMeritDisplay: document.getElementById('meta-merit-display'),
   tabCampaign: document.getElementById('tab-campaign'),
@@ -61,7 +58,7 @@ const dom = {
   panelCamp: document.getElementById('panel-camp'),
   stageGrid: document.getElementById('stage-grid'),
   stageIntelText: document.getElementById('stage-intel-text'),
-  generalGrid: document.getElementById('general-grid'),
+  rosterMatrix: document.getElementById('roster-matrix'),
   metaUpgradeList: document.getElementById('meta-upgrade-list'),
   btnStartBattle: document.getElementById('btn-start-battle'),
   modalUpgrade: document.getElementById('modal-upgrade'),
@@ -91,7 +88,6 @@ const dom = {
 const renderer = new BattleRenderer(dom.canvas);
 let meta = loadMeta();
 let selectedStageId = STAGES[0].id;
-let selectedGeneralId = GENERALS[0].id;
 let engine = null;
 let viewW = 420;
 let viewH = 640;
@@ -101,9 +97,11 @@ let lastFrameTime = 0;
 // Transient UI timers
 let alertTimer = 0;
 let heroBannerTimer = 0;
+let counterBannerTimer = 0;
 let triumphTimer = 0;
 let upgradeOpenAt = 0;
 let lastDiagString = '';
+let dockCardEls = [];
 
 function formatTime(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -121,12 +119,12 @@ function resizeCanvas() {
   if (engine) engine.setViewport(viewW, viewH, wallY);
 }
 
-// ================= Start Menu: Stages, Generals & Meta Camp =================
+// ================= Start Menu: Stages, 4-General Counter Matrix & Meta Camp =================
 
 function renderStartMenu() {
   dom.metaMeritDisplay.textContent = String(meta.merit);
   renderStagePicker();
-  renderGeneralPicker();
+  renderRosterMatrix();
   renderMetaCamp();
 }
 
@@ -159,41 +157,25 @@ function renderStagePicker() {
   }
 }
 
-function renderGeneralPicker() {
-  dom.generalGrid.innerHTML = '';
+function renderRosterMatrix() {
+  dom.rosterMatrix.innerHTML = '';
   for (const g of GENERALS) {
-    const unlocked = meta.unlockedGenerals.includes(g.id);
-    const canBuy = !unlocked && meta.merit >= g.unlockCost;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `general-card ${g.id === selectedGeneralId ? 'selected' : ''} ${unlocked ? '' : 'locked-gen'}`;
-    btn.dataset.generalId = g.id;
-    btn.innerHTML = `
-      <div class="general-avatar" style="background:${g.color}">${g.icon}</div>
-      <div class="general-meta">
-        <div class="general-head">
-          <strong>${g.name} · ${g.title}</strong>
-          <span class="general-role">${
-            unlocked ? g.tag : canBuy ? `🔓 点此 ${g.unlockCost} 战功招募` : `🔒 ${g.unlockCost}战功 / 通第2战`
-          }</span>
+    const skill = SIEGE_SKILLS[g.skillId];
+    const isStarter = g.slotIndex === 0;
+    const card = document.createElement('div');
+    card.className = `roster-item ${isStarter ? 'is-starter' : ''}`;
+    card.innerHTML = `
+      <div class="roster-avatar" style="background:${g.color}">${g.icon}</div>
+      <div class="roster-meta">
+        <div class="roster-head">
+          <strong>${g.name}</strong>
+          <span class="roster-badge ${isStarter ? 'starter' : ''}">${isStarter ? '开局首发' : '局内请将'}</span>
         </div>
-        <div class="general-desc">${g.desc}</div>
+        <div class="roster-skill">${skill.icon} ${skill.name}</div>
+        <div class="roster-counter">⚡ 破招：${g.counterLabel}</div>
       </div>
     `;
-    btn.addEventListener('click', () => {
-      sfx.unlock();
-      if (unlocked) {
-        selectedGeneralId = g.id;
-        renderGeneralPicker();
-      } else if (canBuy) {
-        if (unlockGeneral(meta, g.id)) {
-          sfx.triumph();
-          selectedGeneralId = g.id;
-          renderStartMenu();
-        }
-      }
-    });
-    dom.generalGrid.appendChild(btn);
+    dom.rosterMatrix.appendChild(card);
   }
 }
 
@@ -229,7 +211,7 @@ function renderMetaCamp() {
   }
 }
 
-// ================= Battle UI Updaters =================
+// ================= Battle Overlays =================
 
 function showAlert(text, urgent = false, duration = 4.0) {
   dom.alertText.textContent = text;
@@ -239,56 +221,78 @@ function showAlert(text, urgent = false, duration = 4.0) {
   alertTimer = duration;
 }
 
-function showHeroBanner(general) {
+function showHeroBanner(general, isDual = false) {
   dom.heroBannerIcon.textContent = general.icon;
-  dom.heroBannerName.textContent = `${general.name} · ${general.title}`;
-  dom.heroBannerCry.textContent = general.battleCry;
+  dom.heroBannerName.textContent = isDual
+    ? `${general.name} · 双将合击！`
+    : `${general.name} · ${general.title}`;
+  dom.heroBannerCry.textContent = isDual ? '双将同阵 · 攻击 +25%！' : general.battleCry;
   dom.heroBanner.classList.remove('hidden');
   heroBannerTimer = 1.05;
 }
 
-function showTriumphToast(kills, chests, healed) {
+function showCounterBanner(general, enemyName, castName) {
+  dom.counterBannerTitle.textContent = `奇谋破招 · ${general.counterLabel}！`;
+  dom.counterBannerDetail.textContent = `${general.name}打断 ${enemyName}【${castName}】· 爆金箱返冷却！`;
+  dom.counterBanner.classList.remove('hidden');
+  counterBannerTimer = 1.45;
+}
+
+function showTriumphToast(generalName, kills, chests, healed, refundPct) {
+  dom.triumphTitle.textContent = `${generalName} 凯旋回城！`;
   const parts = [`斩敌 ${kills}`];
   if (chests > 0) parts.push(`夺宝 ×${chests}`);
+  if (refundPct > 0) parts.push(`返CD ${refundPct}%`);
   if (healed > 0) parts.push(`修城 +${Math.round(healed)}`);
   dom.triumphDetail.textContent = parts.join(' · ');
   dom.triumphToast.classList.remove('hidden');
   triumphTimer = 2.4;
 }
 
-function renderSkillSlotsUI() {
-  if (!engine) return;
-  const st = engine.state;
-  dom.skillSlots.innerHTML = '';
+// ================= Unified 4-General Command Dock =================
 
-  st.slots.forEach((slot, idx) => {
-    const el = document.createElement('div');
-    if (!slot) {
-      el.className = 'skill-slot empty';
-      el.innerHTML = `
-        <span class="slot-icon">＋</span>
-        <span class="slot-name">空槽位 ${idx + 1}</span>
-      `;
-    } else {
-      const def = SIEGE_SKILLS[slot.id];
-      const evolved = slot.level >= def.maxLevel;
-      const br = slot.branch && def.branches ? def.branches[slot.branch] : null;
-      const label = evolved ? def.evoName : br ? br.name : def.name;
-      const pct = slot.maxCd > 0 ? clamp((1 - slot.cd / slot.maxCd) * 100, 0, 100) : 100;
-      el.className = `skill-slot ${evolved ? 'evolved' : ''} ${slot.fireFlash > 0 ? 'firing' : ''}`;
-      el.innerHTML = `
-        <div class="slot-cd-veil" style="height:${pct}%"></div>
-        <span class="slot-lvl">${evolved ? '超武' : `Lv.${slot.level}`}</span>
-        <span class="slot-icon">${br && !evolved ? br.icon : def.icon}</span>
-        <span class="slot-name">${label}</span>
-      `;
-    }
-    dom.skillSlots.appendChild(el);
+function buildGeneralDockUI() {
+  if (!engine) return;
+  dom.generalDock.innerHTML = '';
+  dockCardEls = [];
+
+  engine.state.roster.forEach((slot, idx) => {
+    const g = slot.general;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gen-cmd-card locked';
+    btn.dataset.generalId = g.id;
+    btn.innerHTML = `
+      <div class="gen-cd-veil" style="height:0%"></div>
+      <div class="gen-card-accent" style="background:${g.color}"></div>
+      <span class="gen-counter-flag hidden">⚡ 破招!</span>
+      <div class="gen-card-top">
+        <span class="gen-key-hint">${idx + 1}</span>
+        <span class="gen-lv-tag">未登城</span>
+      </div>
+      <div class="gen-avatar-badge" style="background:${g.color}">${g.icon}</div>
+      <div class="gen-name-row">
+        <span class="gen-name">${g.name}</span>
+      </div>
+      <div class="gen-skill-sub">${g.roleTag}</div>
+      <div class="gen-action-pill state-locked">待请登城</div>
+    `;
+    btn.addEventListener('click', () => {
+      if (!engine || engine.state.mode !== 'playing') return;
+      sfx.unlock();
+      engine.triggerGeneralSally(g.id);
+    });
+    dom.generalDock.appendChild(btn);
+    dockCardEls.push(btn);
   });
 
-  // Render active cross-slot synergies
+  renderSynergyStrip();
+}
+
+function renderSynergyStrip() {
+  if (!engine) return;
+  const st = engine.state;
   if (st.activeSynergies.length > 0) {
-    dom.synergyBar.classList.remove('hidden');
     dom.synergyBar.innerHTML = st.activeSynergies
       .map((id) => {
         const syn = SYNERGIES.find((x) => x.id === id);
@@ -296,8 +300,7 @@ function renderSkillSlotsUI() {
       })
       .join('');
   } else {
-    dom.synergyBar.classList.add('hidden');
-    dom.synergyBar.innerHTML = '';
+    dom.synergyBar.innerHTML = '<span class="dock-tip-pill">点击亮牌出征破招 · 出征中点地转火</span>';
   }
 }
 
@@ -317,6 +320,7 @@ function updateHudUI() {
   dom.hudLevel.textContent = `Lv.${st.level}`;
   dom.hudXpFill.style.width = `${clamp((st.xp / st.xpNeeded) * 100, 0, 100)}%`;
   dom.hudKills.textContent = `⚔ ${st.kills}`;
+  dom.hudParries.textContent = `⚡ ${st.parries}`;
   dom.hudChests.textContent = `💎 ${st.chestsCollected}`;
 
   if (st.bossRef && !st.bossRef.dead) {
@@ -330,77 +334,139 @@ function updateHudUI() {
     dom.bossBar.classList.add('hidden');
   }
 
-  // Sally Kill Streak Badge
-  const s = st.sally;
-  const sallyOut = s.status === 'burst' || s.status === 'active' || s.status === 'retreat';
-  if (sallyOut && s.tripKills >= 3) {
+  // Max trip kill streak across active generals
+  let bestTrip = 0;
+  for (const s of st.activeSallies) bestTrip = Math.max(bestTrip, s.tripKills);
+  if (st.activeSallies.length > 0 && bestTrip >= 3) {
     dom.streakBadge.classList.remove('hidden');
-    dom.streakLabel.textContent = s.tripKills >= 14 ? '无双' : s.tripKills >= 8 ? '破阵' : '连斩';
-    dom.streakCount.textContent = `×${s.tripKills}`;
+    dom.streakLabel.textContent = bestTrip >= 14 ? '无双' : bestTrip >= 8 ? '破阵' : '连斩';
+    dom.streakCount.textContent = `×${bestTrip}`;
   } else {
     dom.streakBadge.classList.add('hidden');
   }
 
-  dom.dockGeneralName.textContent = `${st.general.name} · ${st.general.title}`;
-  dom.dockRetinueCount.textContent = `精锐亲卫 ×${engine.getRetinueTargetCount()}`;
-  dom.dockSynergyHint.textContent = st.general.synergyHint;
+  // Field occupancy badge (0/2, 1/2, or Dual-General Synergy 2/2!)
+  const activeCount = st.activeSallies.length;
+  dom.fieldSlotsPill.classList.toggle('dual-active', activeCount >= 2);
+  dom.fieldSlotsPill.textContent =
+    activeCount >= 2 ? '🔥 双将合击 +25%' : `阵前 ${activeCount}/${MAX_ACTIVE_SALLIES}`;
 
-  // First-time Sally guide bubble when first chest drops & Sally is ready
+  // First-time guide bubble over Zhang Liao when first chest/supply arrives
+  const zhangSlot = st.roster[0];
   const showFirstGuide =
-    !st.hasUsedSallyOnce && s.status === 'ready' && (st.chests.length > 0 || st.time >= 15);
+    !st.hasUsedSallyOnce &&
+    zhangSlot.sallyStatus === 'ready' &&
+    (st.chests.length > 0 || st.time >= 16);
   dom.sallyGuide.classList.toggle('hidden', !showFirstGuide);
 
+  // Update each of the 4 Unified General Command Cards
+  const counterOpps = engine.getCounterOpportunities();
   const hasChest = st.chests.length > 0;
-  dom.btnSally.classList.remove('ready', 'cooling', 'active-sally', 'loot-alert');
+  const fieldFull = activeCount >= MAX_ACTIVE_SALLIES;
 
-  if (s.status === 'ready') {
-    dom.btnSally.disabled = false;
-    dom.btnSally.classList.add('ready');
-    if (hasChest) dom.btnSally.classList.add('loot-alert');
-    dom.sallyBadge.classList.toggle('hidden', !hasChest);
-    dom.sallyBadge.textContent = `💎 抢宝×${st.chests.length}`;
-    dom.sallyGlyph.textContent = st.general.icon;
-    dom.sallyLabel.textContent = '出军';
-    dom.sallySub.textContent = hasChest ? '立即抢宝' : '就绪';
-    dom.sallyRingProgress.style.strokeDashoffset = '0';
-    dom.sallyRingProgress.style.stroke = hasChest ? '#ffe873' : '#f5cb6e';
-  } else if (s.status === 'cooling') {
-    dom.btnSally.disabled = true;
-    dom.btnSally.classList.add('cooling');
-    dom.sallyBadge.classList.add('hidden');
-    dom.sallyGlyph.textContent = '⏳';
-    dom.sallyLabel.textContent = '整军';
-    dom.sallySub.textContent = `${Math.ceil(s.cd)}s`;
-    const ratio = clamp(1 - s.cd / Math.max(0.1, s.maxCd), 0, 1);
-    dom.sallyRingProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - ratio));
-    dom.sallyRingProgress.style.stroke = '#d59e3d';
-  } else {
-    dom.btnSally.disabled = true;
-    dom.btnSally.classList.add('active-sally');
-    dom.sallyBadge.classList.toggle('hidden', s.carriedChests <= 0);
-    dom.sallyBadge.textContent = `已夺宝×${s.carriedChests}`;
-    dom.sallyGlyph.textContent = s.status === 'retreat' ? '🎺' : '⚔';
-    dom.sallyLabel.textContent = s.status === 'retreat' ? '凯旋' : '破阵';
-    dom.sallySub.textContent = s.status === 'retreat' ? '回城中' : `${Math.max(0, s.phaseTimer).toFixed(1)}s`;
-    const ratio = s.status === 'retreat' ? 0 : clamp(s.phaseTimer / s.stayMax, 0, 1);
-    dom.sallyRingProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - ratio));
-    dom.sallyRingProgress.style.stroke = '#ffcf5c';
-  }
+  st.roster.forEach((slot, idx) => {
+    const el = dockCardEls[idx];
+    if (!el) return;
+    const g = slot.general;
+    const def = SIEGE_SKILLS[slot.skillId];
+    const veil = el.querySelector('.gen-cd-veil');
+    const lvTag = el.querySelector('.gen-lv-tag');
+    const subEl = el.querySelector('.gen-skill-sub');
+    const pill = el.querySelector('.gen-action-pill');
+    const flag = el.querySelector('.gen-counter-flag');
 
-  const slotEls = dom.skillSlots.children;
-  for (let i = 0; i < 4; i++) {
-    const slot = st.slots[i];
-    const el = slotEls[i];
-    if (slot && el) {
-      const veil = el.querySelector('.slot-cd-veil');
-      if (veil) {
-        const pct = slot.maxCd > 0 ? clamp((1 - slot.cd / slot.maxCd) * 100, 0, 100) : 100;
-        veil.style.height = `${pct}%`;
-      }
-      el.classList.toggle('firing', slot.fireFlash > 0);
+    el.classList.remove(
+      'locked',
+      'cooling',
+      'ready',
+      'loot-ready',
+      'counter-alert',
+      'has-counter-flag',
+      'active-out',
+      'field-full',
+      'firing'
+    );
+
+    if (!slot.unlocked) {
+      el.disabled = true;
+      el.classList.add('locked');
+      veil.style.height = '0%';
+      lvTag.textContent = '未登城';
+      lvTag.classList.remove('evo');
+      subEl.textContent = g.roleTag;
+      pill.className = 'gen-action-pill state-locked';
+      pill.textContent = '待请登城';
+      flag.classList.add('hidden');
+      return;
     }
-  }
+
+    const evolved = slot.skillLevel >= def.maxLevel;
+    const br = slot.branch && def.branches ? def.branches[slot.branch] : null;
+    lvTag.textContent = evolved ? '超武' : `Lv.${slot.skillLevel}`;
+    lvTag.classList.toggle('evo', evolved);
+    subEl.textContent = evolved ? def.evoName : br ? br.name : `${def.icon}${def.name}`;
+    el.classList.toggle('firing', slot.fireFlash > 0);
+
+    const hasCounterOpp = counterOpps.has(g.id);
+
+    if (slot.sallyStatus === 'active') {
+      const s = st.activeSallies.find((x) => x.generalId === g.id);
+      el.disabled = true;
+      el.classList.add('active-out');
+      const ratio = s && s.status !== 'retreat' ? clamp(s.phaseTimer / s.stayMax, 0, 1) : 0;
+      veil.style.height = `${ratio * 100}%`;
+      flag.classList.add('hidden');
+      pill.className = 'gen-action-pill state-active';
+      if (s && s.status === 'retreat') {
+        pill.textContent = s.carriedChests > 0 ? `凯旋 💎×${s.carriedChests}` : '凯旋回城';
+      } else {
+        const rem = s ? Math.max(0, s.phaseTimer).toFixed(1) : '0.0';
+        pill.textContent = s && s.carriedChests > 0 ? `💎×${s.carriedChests} ${rem}s` : `破阵 ${rem}s`;
+      }
+    } else if (slot.sallyStatus === 'cooling') {
+      el.disabled = true;
+      el.classList.add('cooling');
+      const readyPct = clamp((1 - slot.sallyCd / Math.max(0.1, slot.maxSallyCd)) * 100, 0, 100);
+      veil.style.height = `${readyPct}%`;
+      flag.classList.toggle('hidden', !hasCounterOpp);
+      if (hasCounterOpp) {
+        el.classList.add('has-counter-flag');
+        flag.textContent = '破招冷却';
+      }
+      pill.className = 'gen-action-pill state-cool';
+      pill.textContent = `⏳ ${Math.ceil(slot.sallyCd)}s`;
+    } else if (fieldFull) {
+      el.disabled = true;
+      el.classList.add('ready', 'field-full');
+      veil.style.height = '100%';
+      flag.classList.add('hidden');
+      pill.className = 'gen-action-pill state-full';
+      pill.textContent = '阵前已满';
+    } else {
+      el.disabled = false;
+      el.classList.add('ready');
+      veil.style.height = '0%';
+      if (hasCounterOpp) {
+        el.classList.add('counter-alert', 'has-counter-flag');
+        flag.classList.remove('hidden');
+        flag.textContent = '⚡ 破招!';
+        pill.className = 'gen-action-pill state-counter';
+        pill.textContent = `⚡ ${g.counterLabel}`;
+      } else if (hasChest && g.id === 'zhangliao') {
+        el.classList.add('loot-ready');
+        flag.classList.add('hidden');
+        pill.className = 'gen-action-pill state-loot';
+        pill.textContent = `💎 抢宝×${st.chests.length}`;
+      } else {
+        flag.classList.add('hidden');
+        pill.className = 'gen-action-pill state-ready';
+        pill.textContent = hasChest ? '⚔ 出征抢宝' : '⚔ 出征';
+      }
+    }
+  });
 }
+
+// ================= Upgrade Modal & Result Modal =================
 
 function renderUpgradeCards(choices) {
   dom.upgradeCards.innerHTML = '';
@@ -462,24 +528,23 @@ function showResultModal(victory) {
     victory,
     kills: st.kills,
     chests: st.chestsCollected,
+    parries: st.parries,
     time: st.time,
   });
 
   dom.modalUpgrade.classList.add('hidden');
   dom.modalPause.classList.add('hidden');
 
-  dom.resultSeal.textContent = victory ? `${st.stage.shortName} · 告捷` : `${st.stage.shortName} · 城破`;
-  dom.resultTitle.textContent = victory ? '大破敌军！' : '城防失守';
+  const recruited = st.roster.filter((r) => r.unlocked).length;
+  dom.resultSeal.textContent = victory ? `${st.stage.shortName} · 守城告捷` : `${st.stage.shortName} · 城防失守`;
+  dom.resultTitle.textContent = victory ? '孤城大捷！' : '城防失守';
   dom.resultSubtitle.textContent = victory
-    ? `${st.general.name}率精锐破阵凯旋，最低城防 ${Math.round(st.metrics.minWallPct)}%！`
-    : `坚守至 ${formatTime(st.time)}，可用战功强化军营后再战！`;
+    ? `成功守住孤城！共触发 ${st.parries} 次奇谋破招，最低城防 ${Math.round(st.metrics.minWallPct)}%！`
+    : `坚守至 ${formatTime(st.time)}（奇谋破招 ${st.parries} 次），用战功整备军营后再战！`;
 
   dom.resultMeritGain.textContent = `+${reward.earnedMerit}`;
-  const notes = [];
-  if (reward.unlockedNextStage) notes.push(`🎉 解锁第 ${meta.unlockedStages} 战！`);
-  if (reward.autoUnlockedLvBu) notes.push('🔱 隐藏神将【吕布】已解锁！');
-  if (notes.length > 0) {
-    dom.resultUnlockNote.textContent = notes.join('  ');
+  if (reward.unlockedNextStage) {
+    dom.resultUnlockNote.textContent = `🎉 解锁第 ${meta.unlockedStages} 战！`;
     dom.resultUnlockNote.classList.remove('hidden');
   } else {
     dom.resultUnlockNote.classList.add('hidden');
@@ -487,29 +552,33 @@ function showResultModal(victory) {
 
   dom.resultStats.innerHTML = `
     <div class="stat-box"><span>坚守时长</span><strong>${formatTime(st.time)}</strong></div>
-    <div class="stat-box"><span>累计斩敌</span><strong>${st.kills}</strong></div>
-    <div class="stat-box"><span>出军 / 最高连斩</span><strong>${st.salliesLaunched}次 · ×${st.metrics.maxStreak}</strong></div>
-    <div class="stat-box"><span>夺宝 / 羁绊</span><strong>💎${st.chestsCollected} · ★${st.activeSynergies.length}</strong></div>
+    <div class="stat-box"><span>奇谋破招 / 出征</span><strong>⚡${st.parries} · ${st.salliesLaunched}次</strong></div>
+    <div class="stat-box"><span>累计斩敌 / 连斩</span><strong>${st.kills} · ×${st.metrics.maxStreak}</strong></div>
+    <div class="stat-box"><span>请将 / 夺宝 / 羁绊</span><strong>${recruited}/4 · 💎${st.chestsCollected} · ★${st.activeSynergies.length}</strong></div>
   `;
 
   renderFlowSparkline(st.telemetry);
 
   const hpTrace = st.telemetry.map((p) => `${p.t}s:${p.wallPct}%`).join(' → ');
-  lastDiagString = `[孤城破阵 V0.5 战报] ${st.stage.shortName} | 主将:${st.general.name} | ${
+  lastDiagString = `[孤城破阵 V1.0 战报] ${st.stage.shortName} | ${
     victory ? '胜' : '败'
-  } ${formatTime(st.time)} | Lv.${st.level} | 斩敌:${st.kills} | 夺宝:${st.chestsCollected} | 首升:${
-    st.metrics.firstLevelTime ?? '-'
-  }s | 最低城防:${Math.round(st.metrics.minWallPct)}% | 曲线:${hpTrace}`;
+  } ${formatTime(st.time)} | 请将:${recruited}/4 | 破招:${st.parries}次 | Lv.${st.level} | 斩敌:${
+    st.kills
+  } | 夺宝:${st.chestsCollected} | 首升:${st.metrics.firstLevelTime ?? '-'}s | 最低城防:${Math.round(
+    st.metrics.minWallPct
+  )}% | 曲线:${hpTrace}`;
 
   dom.btnCopyDiag.textContent = '复制战报诊断';
   dom.resultBuild.innerHTML = '';
-  for (const slot of st.slots) {
-    if (!slot) continue;
-    const def = SIEGE_SKILLS[slot.id];
+  for (const slot of st.roster) {
+    if (!slot.unlocked) continue;
+    const def = SIEGE_SKILLS[slot.skillId];
     const br = slot.branch && def.branches ? def.branches[slot.branch] : null;
     const pill = document.createElement('span');
     pill.className = 'build-pill';
-    pill.textContent = `${def.icon} ${slot.level >= 5 ? def.evoName : br ? `${br.name} Lv.${slot.level}` : `${def.name} Lv.${slot.level}`}`;
+    pill.textContent = `${slot.general.icon}${slot.general.name}·${
+      slot.skillLevel >= 5 ? def.evoName : br ? `${br.name} Lv.${slot.skillLevel}` : `${def.name} Lv.${slot.skillLevel}`
+    }`;
     dom.resultBuild.appendChild(pill);
   }
 
@@ -524,11 +593,20 @@ function handleEngineEvent(type, payload) {
   } else if (type === 'alert') {
     showAlert(payload.text, payload.urgent, payload.duration);
   } else if (type === 'heroBanner') {
-    showHeroBanner(payload.general);
+    showHeroBanner(payload.general, payload.isDual);
+  } else if (type === 'counterBanner') {
+    showCounterBanner(payload.general, payload.enemyName, payload.castName);
   } else if (type === 'triumph') {
-    showTriumphToast(payload.kills, payload.chests, payload.healed);
+    showTriumphToast(
+      payload.generalName,
+      payload.kills,
+      payload.chests,
+      payload.healed,
+      payload.refundPct
+    );
   } else if (type === 'slotsChanged' || type === 'synergyActivated') {
-    renderSkillSlotsUI();
+    renderSynergyStrip();
+    updateHudUI();
   } else if (type === 'upgradeOpened') {
     upgradeOpenAt = performance.now();
     dom.upgradeSourceTag.textContent = payload.sourceLabel;
@@ -554,12 +632,25 @@ function handleEngineEvent(type, payload) {
   }
 }
 
-// ================= Lifecycle & Events =================
+// ================= Lifecycle & Controls =================
+
+function smartTriggerSpace() {
+  if (!engine || engine.state.mode !== 'playing') return;
+  const opps = engine.getCounterOpportunities();
+  for (const [genId] of opps) {
+    const slot = engine.getSlot(genId);
+    if (slot && slot.unlocked && slot.sallyStatus === 'ready') {
+      engine.triggerGeneralSally(genId);
+      return;
+    }
+  }
+  const firstReady = engine.state.roster.find((r) => r.unlocked && r.sallyStatus === 'ready');
+  if (firstReady) engine.triggerGeneralSally(firstReady.general.id);
+}
 
 function startBattle() {
   sfx.unlock();
   engine = new SiegeEngine({
-    generalId: selectedGeneralId,
     stageId: selectedStageId,
     meta,
     viewW,
@@ -575,6 +666,7 @@ function startBattle() {
   dom.modalUpgrade.classList.add('hidden');
   dom.alertBanner.classList.add('hidden');
   dom.heroBanner.classList.add('hidden');
+  dom.counterBanner.classList.add('hidden');
   dom.triumphToast.classList.add('hidden');
   dom.streakBadge.classList.add('hidden');
   dom.btnSpeed.textContent = '1x';
@@ -582,9 +674,10 @@ function startBattle() {
 
   alertTimer = 0;
   heroBannerTimer = 0;
+  counterBannerTimer = 0;
   triumphTimer = 0;
 
-  renderSkillSlotsUI();
+  buildGeneralDockUI();
   updateHudUI();
   sfx.setTension('ambient');
   sfx.startBgm();
@@ -626,11 +719,6 @@ function bindEvents() {
   });
 
   dom.btnStartBattle.addEventListener('click', startBattle);
-  dom.btnSally.addEventListener('click', () => {
-    if (!engine) return;
-    sfx.unlock();
-    engine.triggerSallyForth();
-  });
 
   dom.btnSpeed.addEventListener('click', () => {
     if (!engine) return;
@@ -689,14 +777,25 @@ function bindEvents() {
 
   window.addEventListener('keydown', (e) => {
     if (!engine) return;
-    if (e.code === 'Space' && engine.state.mode === 'playing') {
-      e.preventDefault();
-      sfx.unlock();
-      engine.triggerSallyForth();
+    if (engine.state.mode === 'playing') {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        sfx.unlock();
+        smartTriggerSpace();
+      } else if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+        const idx = Number(e.code.slice(-1)) - 1;
+        const slot = engine.state.roster[idx];
+        if (slot && slot.unlocked) {
+          sfx.unlock();
+          engine.triggerGeneralSally(slot.general.id);
+        }
+      } else if (e.code === 'KeyP') {
+        dom.btnPause.click();
+      }
     } else if (engine.state.mode === 'upgrade' && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) {
       if (performance.now() - upgradeOpenAt < 280) return;
       engine.applyUpgradeChoice(Number(e.code.slice(-1)) - 1);
-    } else if (e.code === 'KeyP' && (engine.state.mode === 'playing' || engine.state.mode === 'paused')) {
+    } else if (engine.state.mode === 'paused' && e.code === 'KeyP') {
       dom.btnPause.click();
     }
   });
@@ -714,6 +813,10 @@ function gameLoop(ts) {
   if (heroBannerTimer > 0) {
     heroBannerTimer -= rawDt;
     if (heroBannerTimer <= 0) dom.heroBanner.classList.add('hidden');
+  }
+  if (counterBannerTimer > 0) {
+    counterBannerTimer -= rawDt;
+    if (counterBannerTimer <= 0) dom.counterBanner.classList.add('hidden');
   }
   if (triumphTimer > 0) {
     triumphTimer -= rawDt;

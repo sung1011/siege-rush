@@ -1,26 +1,25 @@
 #!/usr/bin/env node
-// Headless 100-run flow & balance simulator for Siege Rush (孤城破阵)
-// Usage: node tools/sim.mjs [runsPerCombo]
+// Headless V1.0 Flow & Counter-Play Simulator for Siege Rush (四将守城 · 见招拆招)
+// Usage: node tools/sim.mjs [runsPerStage]
 
-import { GENERALS, STAGES } from '../src/config.js';
+import { MAX_ACTIVE_SALLIES, STAGES } from '../src/config.js';
 import { SiegeEngine } from '../src/engine.js';
 import { getDefaultMeta } from '../src/meta.js';
 
-const runsPerGeneral = Number(process.argv[2]) || 25;
+const runsPerStage = Number(process.argv[2]) || 30;
 
 function chooseSmartUpgrade(choices) {
-  // Simulates an engaged human player prioritizing evolutions, synergies, and early arrow boost
   const score = (c) => {
-    if (c.tagClass === 'evo') return 10;
-    if (c.kind === 'siege_up' && c.id === 'arrows') return 8.5;
-    if (c.kind === 'siege_new') return 7.5;
-    if (c.kind === 'sally_up') return 6.2;
-    return 5;
+    if (c.kind === 'recruit_general') return 11; // Recruit all 4 generals quickly!
+    if (c.tagClass === 'evo') return 9.8;
+    if (c.kind === 'siege_up' && c.id === 'arrows') return 8.6;
+    if (c.kind === 'sally_up') return 6.4;
+    return 5.5;
   };
   let bestIdx = 0;
   let bestScore = -1;
   choices.forEach((c, i) => {
-    const s = score(c) + Math.random() * 1.5;
+    const s = score(c) + Math.random() * 1.4;
     if (s > bestScore) {
       bestScore = s;
       bestIdx = i;
@@ -29,33 +28,74 @@ function chooseSmartUpgrade(choices) {
   return bestIdx;
 }
 
-function runSingleSimulation(stageId, generalId, meta) {
+function runSingleSimulation(stageId, meta, smartCounter = true) {
   const engine = new SiegeEngine({
     stageId,
-    generalId,
     meta,
     viewW: 420,
     viewH: 640,
     wallY: 566,
   });
-  const dt = 0.05; // 20 Hz fast headless step
+  const dt = 0.05;
   let maxSteps = 230 / dt;
 
   while (maxSteps-- > 0 && engine.state.mode !== 'victory' && engine.state.mode !== 'defeat') {
     if (engine.state.mode === 'upgrade') {
-      const idx = chooseSmartUpgrade(engine.state.currentChoices);
-      engine.applyUpgradeChoice(idx);
+      engine.applyUpgradeChoice(chooseSmartUpgrade(engine.state.currentChoices));
       continue;
     }
 
-    // Smart human-like Sally trigger: pop whenever chest is on field, supply wagon is present, or enemies press close
-    const s = engine.state.sally;
-    if (s.status === 'ready') {
-      const hasChest = engine.state.chests.length > 0;
-      const hasSupply = engine.state.enemies.some((e) => !e.dead && e.isSupply);
-      const nearWall = engine.state.enemies.some((e) => !e.dead && e.y > engine.wallY - 120);
-      if (hasChest || hasSupply || nearWall || engine.state.enemies.length >= 6) {
-        engine.triggerSallyForth();
+    const st = engine.state;
+    if (st.activeSallies.length < MAX_ACTIVE_SALLIES) {
+      // 1. Highest priority for smart counter-play: immediately counter any telegraphing Enemy General!
+      const opps = engine.getCounterOpportunities();
+      if (smartCounter && opps.size > 0) {
+        for (const [genId] of opps) {
+          const slot = engine.getSlot(genId);
+          if (slot && slot.unlocked && slot.sallyStatus === 'ready') {
+            engine.triggerGeneralSally(genId);
+            break;
+          }
+        }
+      }
+
+      // 2. General deployment policy
+      if (st.activeSallies.length < MAX_ACTIVE_SALLIES) {
+        const hasChest = st.chests.length > 0;
+        const hasSupply = st.enemies.some((e) => !e.dead && e.isSupply);
+        const nearWall = st.enemies.filter((e) => !e.dead && e.y > engine.wallY - 125).length >= 3;
+        const activeEnemyCounters = new Set(
+          st.enemies
+            .filter((e) => !e.dead && e.isEnemyGeneral && e.counterGeneralId)
+            .map((e) => e.counterGeneralId)
+        );
+
+        if (smartCounter) {
+          // Smart player holds the specific Counter General while its matching Enemy General is alive,
+          // and freely uses all OTHER ready generals for chests/supply/wall defense!
+          if (hasChest || hasSupply || nearWall) {
+            const candidate = st.roster.find(
+              (r) =>
+                r.unlocked &&
+                r.sallyStatus === 'ready' &&
+                !activeEnemyCounters.has(r.general.id)
+            );
+            if (candidate) engine.triggerGeneralSally(candidate.general.id);
+          }
+        } else {
+          // Blind spammer: presses whichever general is off CD as soon as enemies are in mid-field,
+          // wasting counter cooldowns before Enemy Generals telegraph!
+          const anyEnemyMid = st.enemies.some((e) => !e.dead && e.y > 110);
+          if (hasChest || hasSupply || anyEnemyMid) {
+            const candidate = st.roster.find(
+              (r) =>
+                r.unlocked &&
+                r.sallyStatus === 'ready' &&
+                !opps.has(r.general.id)
+            );
+            if (candidate) engine.triggerGeneralSally(candidate.general.id);
+          }
+        }
       }
     }
 
@@ -65,29 +105,25 @@ function runSingleSimulation(stageId, generalId, meta) {
   const st = engine.state;
   return {
     victory: st.mode === 'victory',
-    time: st.time,
     wallPct: (st.wallHp / st.maxWallHp) * 100,
     minWallPct: st.metrics.minWallPct,
-    firstLevelTime: st.metrics.firstLevelTime ?? 999,
+    firstLevelTime: st.metrics.firstLevelTime,
     firstWallHitTime: st.metrics.firstWallHitTime ?? 999,
     upgradesIn60s: st.metrics.upgradesIn60s,
     kills: st.kills,
-    chests: st.chestsCollected,
-    sallies: st.salliesLaunched,
+    parries: st.parries,
+    recruited: st.roster.filter((r) => r.unlocked).length,
     synergies: st.activeSynergies.length,
   };
 }
 
 function avg(arr) {
-  if (!arr.length) return 0;
-  return arr.reduce((a, b) => a + b, 0) / arr.length;
+  return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 }
 
-console.log(`\n⚔️  Siege Rush Headless Flow Simulator (${runsPerGeneral} runs / general)\n`);
+console.log(`\n⚔️  Siege Rush V1.0 (四将守城·见招拆招) Flow Simulator (${runsPerStage} runs/stage)\n`);
 
 for (const stage of STAGES) {
-  console.log(`=== ${stage.name} (hpMult=${stage.hpMult}) ===`);
-  // Simulate Stage 1 with fresh Lv.0 camp; Stage 2 with modest Lv.1-2 camp; Stage 3 with Lv.3 camp
   const meta = getDefaultMeta();
   if (stage.index === 2) {
     meta.upgrades = { wall_fortify: 1, siege_craft: 2, elite_camp: 1, war_drums: 1 };
@@ -95,24 +131,26 @@ for (const stage of STAGES) {
     meta.upgrades = { wall_fortify: 3, siege_craft: 3, elite_camp: 3, war_drums: 2 };
   }
 
-  for (const g of GENERALS) {
+  for (const mode of [
+    { label: '会破招玩家', smart: true },
+    { label: '瞎按不破招', smart: false },
+  ]) {
     const results = [];
-    for (let i = 0; i < runsPerGeneral; i++) {
-      results.push(runSingleSimulation(stage.id, g.id, meta));
+    for (let i = 0; i < runsPerStage; i++) {
+      results.push(runSingleSimulation(stage.id, meta, mode.smart));
     }
     const wins = results.filter((r) => r.victory);
     const winRate = ((wins.length / results.length) * 100).toFixed(0);
-    const avgEndWall = wins.length ? avg(wins.map((r) => r.wallPct)).toFixed(0) : '0';
-    const avgMinWall = avg(results.map((r) => r.minWallPct)).toFixed(0);
-    const avgFirstLv = avg(results.map((r) => r.firstLevelTime)).toFixed(1);
+    const avgMin = avg(results.map((r) => r.minWallPct)).toFixed(0);
+    const avgEnd = wins.length ? avg(wins.map((r) => r.wallPct)).toFixed(0) : '0';
+    const lvTimes = results.map((r) => r.firstLevelTime).filter((v) => v !== null);
+    const avg1stLv = lvTimes.length ? avg(lvTimes).toFixed(1) : 'N/A';
     const avgUp60 = avg(results.map((r) => r.upgradesIn60s)).toFixed(1);
-    const hitTimes = results.filter((r) => r.firstWallHitTime < 900).map((r) => r.firstWallHitTime);
-    const avgFirstHit = hitTimes.length ? avg(hitTimes).toFixed(1) : 'none';
-    const avgKills = avg(results.map((r) => r.kills)).toFixed(0);
-    const avgSyn = avg(results.map((r) => r.synergies)).toFixed(1);
+    const avgParry = avg(results.map((r) => r.parries)).toFixed(1);
+    const avgRec = avg(results.map((r) => r.recruited)).toFixed(1);
 
     console.log(
-      `  ${g.name.padEnd(3)} | Win: ${winRate.padStart(3)}% | MinHP: ${String(avgMinWall).padStart(3)}% | EndHP: ${String(avgEndWall).padStart(3)}% | 1stLv: ${avgFirstLv}s | Up60s: ${avgUp60} | 1stHit: ${String(avgFirstHit).padStart(4)}s | Kills: ${avgKills} | Syn: ${avgSyn}`
+      `${stage.shortName} [${mode.label}] | Win:${winRate.padStart(3)}% | MinHP:${avgMin.padStart(3)}% | EndHP:${avgEnd.padStart(3)}% | 破招:${avgParry}次 | 1stLv:${avg1stLv}s | Up60s:${avgUp60} | 四将:${avgRec}/4`
     );
   }
   console.log('');
